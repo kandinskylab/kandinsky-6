@@ -191,6 +191,39 @@ generator.generate_video(
 
 FlashAttention is optional and is not part of this install. The upstream example is [`basic_kandinsky6_ti2va.py`](https://github.com/hao-ai-lab/FastVideo/blob/main/examples/inference/basic/basic_kandinsky6_ti2va.py).
 
+## DiCache (experimental)
+
+The native non-distilled Pro pipeline supports [DiCache](https://github.com/Bujiazi/DiCache)
+for joint video/audio generation. The first fused block probes the current step;
+the remaining blocks may reuse residuals aligned to the two most recent full
+evaluations. Conditional and unconditional CFG passes have separate histories.
+Video and audio each constrain the accumulated relative L1 error budget.
+
+```bash
+kandy generate "A golden retriever runs along a sunny beach" \
+  --config kandinsky/configs/devices/h100-dicache.yaml --seed 42 --out dicache.mp4
+```
+
+The YAML controls `cache.dicache.thresh` (default 0.1), `probe_depth` (1), and
+`retention_ratio` (0.2). Larger thresholds permit more approximation. The first
+20% of steps and the final step run all blocks. At least two initial full steps
+are required. Threshold zero evaluates every block. Histories are freed before
+decoding. PiFlow/distilled sampling and video-only generation are unsupported.
+
+On an existing pipeline, use `pipe.set_cache("dicache", thresh=0.1)` or
+`pipe.set_cache(None)` to disable it. Memory usage increases while denoising
+because both video/audio residual histories remain on the GPU.
+
+Reproduce timing and output-deviation measurements with
+`benchmarks/benchmark_dicache.py`; `--mode` accepts `baseline` or a numeric
+threshold, and `--checkpoint-dir` binds a complete local Pro snapshot.
+Each run saves CUDA-synchronized inference/denoising times, peak memory, cache
+decisions, raw frames/latents, audio, and an MP4. Loading, serialization, and
+MP4 encoding are excluded from inference timing. Compare the saved runs with
+`benchmarks/analyze_dicache.py OUTPUT_DIRECTORY` (requires `lpips` and
+`scikit-image`). These are reference-output similarity measurements, not a
+general assessment of perceptual quality.
+
 ## Performance
 
 Working time (s) for a 5-second clip on the non-distilled model, after warmup. Weight loading and MP4 encoding are excluded. 

@@ -1,0 +1,16 @@
+# Non-distilled Pro, H100 80 GB. See benchmarks/benchmark_dicache.py.
+checkpoint: pro
+cache:
+  mode: dicache
+  dicache:
+    thresh: 0.1
+    probe_depth: 1
+    retention_ratio: 0.2
+offload:
+  strategy: module
+compile:
+  strategy: none
+attention:
+  engine: flash_attention_3
+beautifier:
+  name: none

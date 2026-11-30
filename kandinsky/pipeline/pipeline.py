@@ -24,7 +24,7 @@ from ..core.types import Kandinsky6PipelineOutput, LatentBundle
 from ..runtime.cache import CacheDiT, CacheMode
 from ..runtime.offload import NoOpOffload, OffloadHandle, OffloadStrategy
 from ..runtime.profile import NoOpProfile
-from .config import CacheConfig, MagCacheConfig, NaviCacheConfig, PipelineConfig
+from .config import CacheConfig, DiCacheConfig, MagCacheConfig, NaviCacheConfig, PipelineConfig
 from .progress import denoising_progress
 from .reconfigure import reconfigure as _reconfigure
 
@@ -203,6 +203,17 @@ class Kandinsky6Pipeline:
         num_steps = params.pop("num_steps", self.num_steps)
         no_cfg = params.pop("no_cfg", abs(self.guidance_weight - 1.0) < 1e-6)
 
+        if mode == 'dicache':
+            defaults_d = self.cache_conf.dicache or DiCacheConfig()
+            self.dit.set_cache(
+                'dicache', num_steps=num_steps, no_cfg=no_cfg,
+                thresh=params.pop('thresh', defaults_d.thresh),
+                probe_depth=params.pop('probe_depth', defaults_d.probe_depth),
+                retention_ratio=params.pop('retention_ratio', defaults_d.retention_ratio))
+            if params:
+                raise TypeError(f'Unexpected DiCache params: {sorted(params)}')
+            return
+
         if mode == "magcache":
             defaults: MagCacheConfig | None = self.cache_conf.magcache
             mag_ratios = params.pop(
@@ -370,6 +381,12 @@ class Kandinsky6Pipeline:
 
         if isinstance(self.dit, CacheDiT) and self.dit.mode != "none":
             # Keep cache step counters aligned with this generation's schedule.
+            if self.dit.mode == 'dicache' and self.dit._di is not None:
+                st = self.dit._di
+                no_cfg = abs(guidance_weight - 1.) < 1e-6
+                if st.num_steps != num_steps or st.no_cfg != no_cfg:
+                    self.set_cache('dicache', num_steps=num_steps, no_cfg=no_cfg,
+                                   **st.config.model_dump())
             if self.dit.mode == "magcache" and self.dit._mag is not None:
                 mag_steps_changed = bool(self.dit._mag["num_steps"] != num_steps * 2)
                 mag_gen_mode_changed = bool(

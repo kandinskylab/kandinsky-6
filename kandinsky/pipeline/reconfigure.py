@@ -252,6 +252,10 @@ def _apply_cache(pipe, cache: CacheConfig, mode: str | None, *, force: bool) -> 
             retention_ratio=mag.retention_ratio,
         )
         return
+    if mode == 'dicache':
+        params = {} if cache.dicache is None else cache.dicache.model_dump()
+        pipe.set_cache('dicache', **params)
+        return
     if mode == "navicache":
         navi = cache.navicache
         pipe.set_cache(

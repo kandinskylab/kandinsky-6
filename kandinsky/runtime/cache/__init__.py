@@ -14,8 +14,9 @@ from torch import nn
 from ..base import ConfigModel
 from .magcache import MagCache, MagCacheConfig, prepare_mag_ratios, select_mag_ratios
 from .navicache import NaviCache, NaviCacheConfig
+from .dicache import DiCache, DiCacheConfig, DiCacheState
 
-CacheMode = Literal["none", "magcache", "navicache"]
+CacheMode = Literal["none", "magcache", "navicache", "dicache"]
 CacheModeName = CacheMode
 
 
@@ -23,9 +24,10 @@ class CacheConfig(ConfigModel):
     mode: CacheModeName = "none"
     magcache: MagCacheConfig | None = None
     navicache: NaviCacheConfig | None = None
+    dicache: DiCacheConfig | None = None
 
 
-class CacheDiT(MagCache, NaviCache, nn.Module):
+class CacheDiT(MagCache, NaviCache, DiCache, nn.Module):
     """Facade around a bare DiT with switchable MagCache / NaviCache / none."""
 
     def __init__(self, dit: nn.Module):
@@ -34,6 +36,7 @@ class CacheDiT(MagCache, NaviCache, nn.Module):
         self.mode: CacheMode = "none"
         self._mag: dict | None = None
         self._navi: dict | None = None
+        self._di: DiCacheState | None = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -55,20 +58,36 @@ class CacheDiT(MagCache, NaviCache, nn.Module):
         align_steps: int | None = None,
         process_noise: float | None = None,
         measurement_noise: float | None = None,
+        probe_depth: int = 1,
     ) -> None:
         if mode is None:
             mode = "none"
-        if mode not in ("none", "magcache", "navicache"):
+        if mode not in ("none", "magcache", "navicache", "dicache"):
             raise ValueError(f"Unknown cache mode: {mode!r}")
 
         if mode == "none":
             self.mode = "none"
             self._mag = None
             self._navi = None
+            self._di = None
             return
 
         if num_steps is None:
             raise ValueError(f"set_cache({mode!r}) requires num_steps")
+
+        if mode == "dicache":
+            if not getattr(self.module, "is_multimodal", False):
+                raise NotImplementedError('DiCache requires a multimodal video+audio DiT')
+            config = DiCacheConfig(thresh=0.1 if thresh is None else thresh,
+                                   probe_depth=probe_depth,
+                                   retention_ratio=0.2 if retention_ratio is None else retention_ratio)
+            state = DiCacheState(config, num_steps, no_cfg, len(self.module.visual_transformer_blocks))
+            self._di = state
+            self._mag = self._navi = None
+            self.mode = 'dicache'
+            return
+
+        self._di = None
 
         if mode == "magcache":
             if mag_ratios is None:
@@ -110,9 +129,13 @@ class CacheDiT(MagCache, NaviCache, nn.Module):
             self._reset_mag_state()
         elif self.mode == "navicache":
             self._reset_navi_state()
+        elif self.mode == 'dicache':
+            self._di.reset()
 
     @property
     def last_generation_stats(self) -> dict | None:
+        if self.mode == 'dicache' and self._di is not None:
+            return self._di.stats
         if self.mode == "magcache" and self._mag is not None:
             return self._mag.get("last_generation_stats")
         if self.mode == "navicache" and self._navi is not None:
@@ -128,6 +151,8 @@ class CacheDiT(MagCache, NaviCache, nn.Module):
             return self.module(*args, **kwargs)
         if self.mode == "magcache":
             return self._magcache_forward(*args, **kwargs)
+        if self.mode == 'dicache':
+            return self._dicache_forward(*args, **kwargs)
         return self._navicache_forward(*args, **kwargs)
 
     def __getattr__(self, name: str):
@@ -150,6 +175,7 @@ __all__ = (
     "CacheDiT",
     "CacheMode",
     "CacheModeName",
+    "DiCacheConfig",
     "MagCacheConfig",
     "MagCacheDiT",
     "NaviCacheConfig",
