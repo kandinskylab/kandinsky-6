@@ -79,10 +79,11 @@ def reject_incompatible_speed(cfg: Any, cache_mode: str | None) -> None:
     sized for the previous grid are dropped, while per-step counters and
     scalar statistics (Kalman ratio, accumulated error) are preserved.
     """
+    if cfg.speed.enabled and cache_mode == "dicache":
+        raise ValueError("SPEED is incompatible with DiCache: transition alignment adds extra evaluations")
+    del cache_mode  # intentionally unused — all cache modes are supported
     if not cfg.speed.enabled:
         return
-    if cache_mode == "dicache":
-        raise ValueError("SPEED is incompatible with DiCache: transition alignment adds extra evaluations")
     if cfg.piflow.enabled:
         raise ValueError("speed.enabled is incompatible with piflow.enabled")
 
