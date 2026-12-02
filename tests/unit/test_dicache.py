@@ -186,3 +186,23 @@ def test_pipeline_generations_with_changed_steps_and_cfg_release_histories():
     uncached = pipe('a moving subject', seed=7, num_steps=4, guidance_weight=5.)
     assert torch.equal(cached.frames, uncached.frames)
     assert np.array_equal(cached.audio[0], uncached.audio[0])
+
+
+def test_shape_invalidation_preserves_schedule_and_forces_full_refresh():
+    cache = CacheDiT(small_dit())
+    cache.set_cache('dicache', num_steps=5, no_cfg=True, retention_ratio=0, thresh=100)
+    for _ in range(3):
+        cache._di.run(inputs(), runner(1., 2., []))
+    cache.invalidate_shape_state()
+    calls = []
+    cache._di.run(inputs(), runner(1., 2., calls))
+    assert calls == [(0, 1), (1, 3)]
+    assert cache.last_generation_stats['total_forwards'] == 4
+
+
+def test_speed_with_dicache_is_rejected_before_sampling():
+    from types import SimpleNamespace
+    from kandinsky.runtime.speed import reject_incompatible_speed
+    cfg = SimpleNamespace(speed=SimpleNamespace(enabled=True), piflow=SimpleNamespace(enabled=False))
+    with pytest.raises(ValueError, match='DiCache'):
+        reject_incompatible_speed(cfg, 'dicache')

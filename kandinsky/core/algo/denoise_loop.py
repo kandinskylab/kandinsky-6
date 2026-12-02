@@ -6,62 +6,10 @@ from torch import Tensor
 
 from ..types import LatentBundle, TextEmbeds
 from .flow_matching import flow_match_timesteps
+from .generation import ImageCondition
 from .guidance import apply_cfg
-from .prepare_ropes import compute_rope1d, compute_visual_rope
-
-
-def _build_video_input(
-    video: Tensor,
-    has_visual_cond: bool,
-    first_frames: Tensor | None,
-    video_cu_seqlens: Tensor | None,
-    visual_cond_scheme: str,
-) -> Tensor:
-    """Appends visual-conditioning channels [cond, mask] to the video latent.
-
-    Schemes (K5 parity):
-      - ``pretrain``: inject first_frames into cond channels at sequence starts
-      - ``i2v``: overwrite latents at sequence starts; cond unused
-      - ``tail_cond_first_frame``: overwrite / mask the last (reference) frame
-    """
-    if not has_visual_cond:
-        return video
-
-    cond = torch.zeros_like(video)
-    mask = torch.zeros([*video.shape[:-1], 1], dtype=video.dtype, device=video.device)
-
-    if first_frames is not None:
-        ff = first_frames.to(device=video.device, dtype=video.dtype)
-        if video_cu_seqlens is None:
-            raise ValueError(f"{visual_cond_scheme} requires video_cu_seqlens")
-        batched = video.ndim == 5
-        starts = torch.arange(video.shape[0], device=video.device) if batched else video_cu_seqlens[:-1]
-        tail_cond = visual_cond_scheme == "tail_cond_first_frame"
-        inject = (torch.full_like(starts, video.shape[1] - 1) if batched and tail_cond else starts)
-        if not batched and tail_cond:
-            inject = video_cu_seqlens[1:] - 1
-
-        if batched:
-            if visual_cond_scheme == "i2v":
-                video[:, 0] = ff
-            elif tail_cond:
-                video[:, -1] = ff
-            elif visual_cond_scheme == "pretrain":
-                cond[:, 0] = ff
-        elif visual_cond_scheme == "i2v":
-            video[starts] = ff
-        elif tail_cond:
-            video[inject] = ff
-        elif visual_cond_scheme == "pretrain":
-            cond[starts] = ff
-        else:
-            raise ValueError(f"unknown visual_cond_scheme={visual_cond_scheme!r}")
-        if batched:
-            mask[:, -1 if tail_cond else 0] = 1
-        else:
-            mask[inject] = 1
-
-    return torch.cat([video, cond, mask], dim=-1)
+from .prepare_ropes import compute_rope1d
+from .visual_conditioning import compute_reference_rope
 
 
 def _resolve_null_embeds(
@@ -129,8 +77,7 @@ def denoise_loop(
     num_steps: int,
     guidance_weight: float,
     scheduler_scale: float,
-    first_frames: Tensor | None = None,
-    visual_cond_scheme: str = "pretrain",
+    image: ImageCondition | None = None,
     sample_video: bool = True,
     sample_audio: bool = True,
     *,
@@ -140,19 +87,23 @@ def denoise_loop(
     recompute_ropes_each_step: bool = False,
     scale_factor: tuple[float, float, float] = (1.0, 1.0, 1.0),
     progress_callback=None,
+    timesteps: Tensor | None = None,
 ) -> LatentBundle:
     """Single-device Euler denoising loop for T2V and T2VA.
 
     RoPE tensors are normally precomputed by the caller (pipeline). Set
     ``recompute_ropes_each_step=True`` to rebuild them every DiT forward (A/B
-    vs pipeline cache; not for production).
+    vs pipeline cache; not for production). When ``timesteps`` is given,
+    ``num_steps`` and ``scheduler_scale`` are ignored and the caller's schedule
+    is used verbatim — this is how SPEED hands a per-stage slice to the loop.
     """
     video = bundle.video  # (sum_T, H, W, C) or (sum_T, H, W, C+extra) for instruct
     audio = bundle.audio  # (sum_A, audio_dim) or None
     is_multimodal = video is not None and audio is not None
 
     device = video.device if video is not None else audio.device
-    timesteps = flow_match_timesteps(num_steps, scheduler_scale, device)
+    if timesteps is None:
+        timesteps = flow_match_timesteps(num_steps, scheduler_scale, device)
 
     video_cu_seqlens = (
         bundle.video_cu_seqlens.to(device=device)
@@ -180,22 +131,14 @@ def denoise_loop(
         else None
     )
     scale = (float(scale_factor[0]), float(scale_factor[1]), float(scale_factor[2]))
-    tail_cond = visual_cond_scheme == "tail_cond_first_frame"
-    ref_positions = (
-        video_cu_seqlens[1:] - 1
-        if tail_cond and video_cu_seqlens is not None
-        else None
-    )
-    batched_video = video is not None and video.ndim == 5
+    image = image if image is not None else ImageCondition.parse("pretrain")
+    reference_count = image.reference_count
 
     for t, dt in zip(timesteps[:-1], torch.diff(timesteps)):
         t_step: Tensor | list[Tensor] = t.unsqueeze(0).expand(bs) * 1000  # (bs,)
 
         model_input_v = (
-            _build_video_input(
-                video, dit.visual_cond, first_frames,
-                video_cu_seqlens, visual_cond_scheme,
-            )
+            image.apply(video, has_visual_cond=bool(dit.visual_cond), cu_seqlens=video_cu_seqlens)
             if video is not None else None
         )
 
@@ -211,7 +154,7 @@ def denoise_loop(
             vr, ar, tr = visual_rope, audio_rope, rope
             if recompute_ropes_each_step:
                 if vis_shape is not None:
-                    vr = compute_visual_rope(raw.visual_rope, vis_shape, scale)
+                    vr = compute_reference_rope(raw.visual_rope, vis_shape, scale, reference_count)
                 if audio_rope is not None:
                     ar = compute_rope1d(raw.audio_rope, int(audio_rope.shape[0]))
                 tr = _rebuild_text_rope(raw, rope)
@@ -245,11 +188,7 @@ def denoise_loop(
                 out_c = vel_v.shape[-1]
             if video is not None and sample_video:
                 video[..., :out_c] += dt * apply_cfg(vel_v, uvel_v, guidance_weight)
-                if tail_cond and first_frames is not None:
-                    if batched_video:
-                        video[:, -1] = first_frames.to(device=device, dtype=video.dtype)
-                    elif ref_positions is not None:
-                        video[ref_positions] = first_frames.to(device=device, dtype=video.dtype)
+                image.restore_after_step(video, video_cu_seqlens)
             if audio is not None and sample_audio:
                 audio += dt * apply_cfg(vel_a, uvel_a, guidance_weight)
         else:
@@ -258,30 +197,14 @@ def denoise_loop(
             vel = apply_cfg(vel_cond, vel_uncond, guidance_weight)
             if video is not None and sample_video:
                 video[..., :out_c] += dt * vel
-                if tail_cond and first_frames is not None:
-                    if batched_video:
-                        video[:, -1] = first_frames.to(device=device, dtype=video.dtype)
-                    elif ref_positions is not None:
-                        video[ref_positions] = first_frames.to(device=device, dtype=video.dtype)
+                image.restore_after_step(video, video_cu_seqlens)
             elif audio is not None and sample_audio:
                 audio += dt * vel
 
         if progress_callback is not None:
             progress_callback()
 
-    # I2V / I2VA: keep injected reference frames unchanged
-    if first_frames is not None and video is not None and video_cu_seqlens is not None:
-        ff = first_frames.to(device=device, dtype=video.dtype)
-        if visual_cond_scheme == "i2v":
-            if batched_video:
-                video[:, 0] = ff
-            else:
-                video[video_cu_seqlens[:-1]] = ff
-        elif tail_cond:
-            if batched_video:
-                video[:, -1] = ff
-            elif ref_positions is not None:
-                video[ref_positions] = ff
+    image.pin(video, video_cu_seqlens)
 
     # Strip instruct extra-channel padding from the video latent
     if out_c is not None and video is not None:

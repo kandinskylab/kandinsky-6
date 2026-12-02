@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 import cyclopts
 import torch
@@ -20,14 +23,31 @@ logger = logging.getLogger("kandinsky")
 
 app = cyclopts.App(help="Kandinsky 6 Video inference CLI")
 
-_DEFAULT_CONFIG = str(Path(__file__).resolve().parent / "configs" / "devices" / "h100.yaml")
+_DEFAULT_CONFIGS: tuple[str, ...] = ("h100",)
+
+
+def _resolve_config_spec(config: str | None, configs: list[str] | None) -> str | list[str]:
+    """Return the config spec selected by ``--config`` or ``--configs``.
+
+    ``--config`` is one YAML path (bench, notebooks, resolved configs);
+    ``--configs`` is a sequence of preset tokens. They are mutually exclusive.
+    When both are omitted, the default is :data:`_DEFAULT_CONFIGS`.
+    """
+    if config is not None and configs:
+        raise ValueError("pass either --config <path> or --configs <tokens...>, not both")
+    if config is not None:
+        return config
+    if configs:
+        return list(configs)
+    return list(_DEFAULT_CONFIGS)
 
 
 @app.command
 def generate(  # noqa: PLR0913
     prompt: str,
     *,
-    config: str = _DEFAULT_CONFIG,
+    config: str | None = None,
+    configs: Annotated[list[str] | None, cyclopts.Parameter(consume_multiple=True)] = None,
     out: str | None = None,
     height: int | None = None,
     width: int | None = None,
@@ -46,13 +66,21 @@ def generate(  # noqa: PLR0913
     navicache: bool = False,
     offload: str | None = None,
     image: str | None = None,
+    last_image: str | None = None,
     audio: bool = True,
+    audio_file: str | None = None,
+    video_file: str | None = None,
     progress: bool = True,
     sr: bool = False,
     warmup: bool = False,
 ):
     """Generate a video from a text prompt.
 
+    ``--configs h100 spd`` composes presets from ``configs/{devices,checkpoints,
+    accelerations}`` left to right (last token wins on conflicts); the default
+    is ``--configs h100``. ``--config <path>`` loads a single YAML (used by
+    bench runs and resolved configs) and is mutually exclusive with
+    ``--configs``.
     With ``sr.enabled: true`` in the config (or ``--sr``) the clip is then
     super-resolved (see ``kandinsky.pipeline.sr``) into ``<out>_sr.<ext>``.
     Geometry / MagCache defaults come from the YAML config unless overridden.
@@ -61,7 +89,13 @@ def generate(  # noqa: PLR0913
     ``--offload module`` enables async CUDA module offload (overrides YAML).
     ``--attention-engine`` overrides YAML ``attention.engine``.
     Prompt rewrite follows YAML ``beautifier.name`` (default ``qwen25``).
-    ``--image`` enables I2VA / I2V conditioning (path to reference image).
+    ``--image`` enables I2VA / I2V conditioning (path to one reference image).
+    ``--last-image`` with ``--image`` uses those two frames as the first and last
+    references of one video.
+    ``--audio-file`` generates video conditioned on that audio file.
+    ``--video-file`` generates audio conditioned on that video file.
+    ``--audio-file`` and ``--video-file`` exclude each other, ``--image``,
+    ``--last-image``, and ``--no-audio``.
     ``--no-audio`` generates video only (t2v / i2v). Audio is on by default.
     ``--progress`` is the default and shows a tqdm bar over the denoising steps
     (and over the SR tiles). ``--no-progress`` hides it. In a log file each
@@ -74,12 +108,23 @@ def generate(  # noqa: PLR0913
     and ``profiles/``. ``--out`` writes the given file instead.
     ``--warmup`` runs the same generation once without saving, then the saved run.
     The profile JSON is the second run. When SR runs, that JSON also records
-    ``measurements.sr_time`` for the saved SR pass.
+    ``measurements.sr_time`` for the saved pass and ``sr_peak_allocated_mem`` /
+    ``sr_peak_reserved_mem`` for the whole SR stage, including weight load and
+    kernel warmup.
     """
     from kandinsky.pipeline.factory import get_pipeline
 
+    spec = _resolve_config_spec(config, configs)
+
     if magcache and navicache:
         raise ValueError("--magcache and --navicache are mutually exclusive")
+    conditioning = _conditioning_inputs(
+        image=image,
+        last_image=last_image,
+        sample_audio=audio,
+        audio_file=audio_file,
+        video_file=video_file,
+    )
 
     if navicache:
         cache_mode = "navicache"
@@ -101,13 +146,13 @@ def generate(  # noqa: PLR0913
         run = open_generate_run()
         _bind_generate_run(run)
         destination = run / "generations" / "output.mp4"
-        _write_launch(run, prompt=prompt, config=config, seed=seed, output="generations/output.mp4")
+        _write_launch(run, prompt=prompt, config=spec, seed=seed, output="generations/output.mp4")
     else:
         destination = Path(out)
         destination.parent.mkdir(parents=True, exist_ok=True)
 
     pipe = get_pipeline(
-        config,
+        spec,
         device=device,
         attention_engine=attention_engine,
         cache_mode=cache_mode,
@@ -126,7 +171,9 @@ def generate(  # noqa: PLR0913
             seed=seed,
             negative_text=negative,
             save_path=save_path,
-            image=image,
+            image=conditioning.image,
+            audio=conditioning.audio,
+            video=conditioning.video,
             sample_audio=audio,
             show_progress=progress,
         )
@@ -149,8 +196,9 @@ def generate(  # noqa: PLR0913
     fps, audio_fps = int(pipe.fps), pipe.audio_fps
     profile = pipe.profile
     del pipe  # free the base model before the SR components come in
+    gc.collect()
     _super_resolve_if_enabled(
-        config,
+        spec,
         device,
         offload_strategy,
         result,
@@ -162,6 +210,44 @@ def generate(  # noqa: PLR0913
         force=sr,
         warmup=warmup,
     )
+
+
+class _ConditioningInputs:
+    """Pipeline media arguments parsed from ``kandy generate`` flags."""
+
+    def __init__(
+        self,
+        image: str | list[list[str]] | None,
+        audio: str | None,
+        video: str | None,
+    ) -> None:
+        self.image = image
+        self.audio = audio
+        self.video = video
+
+
+def _conditioning_inputs(
+    *,
+    image: str | None,
+    last_image: str | None,
+    sample_audio: bool,
+    audio_file: str | None,
+    video_file: str | None,
+) -> _ConditioningInputs:
+    """Map CLI media flags onto one pipeline call. Reject combinations the pipeline rejects."""
+    references: str | list[list[str]] | None = image
+    if last_image is not None:
+        if image is None:
+            raise ValueError("--last-image requires --image")
+        references = [[image, last_image]]
+    if audio_file is not None and video_file is not None:
+        raise ValueError("pass either --audio-file or --video-file, not both")
+    media = audio_file is not None or video_file is not None
+    if media and references is not None:
+        raise ValueError("--audio-file and --video-file cannot be combined with --image")
+    if media and not sample_audio:
+        raise ValueError("--audio-file and --video-file cannot be combined with --no-audio")
+    return _ConditioningInputs(references, audio_file, video_file)
 
 
 def _bind_generate_run(run: Path) -> None:
@@ -196,13 +282,9 @@ def _write_run_prompt(run: Path, video_path: Path, prompts: list[str] | None) ->
     return target
 
 
-def _synchronize(device: str) -> None:
-    if device.startswith("cuda") and torch.cuda.is_available():
-        torch.cuda.synchronize(torch.device(device))
-
-
+@torch.no_grad()
 def _super_resolve_if_enabled(  # noqa: PLR0913
-    config: str,
+    config: str | Sequence[str],
     device: str,
     offload_strategy: OffloadStrategy | None,
     result: Kandinsky6PipelineOutput,
@@ -222,56 +304,130 @@ def _super_resolve_if_enabled(  # noqa: PLR0913
     ``_sr`` suffix, carrying the generated audio track.
     """
     torch.cuda.empty_cache()
-    sr_pipe = load_sr_pipeline(config, device, force=force, offload_strategy=offload_strategy)
-    if sr_pipe is None:
-        return
-    from kandinsky_sr.pipeline.components import scale_factor_for
-    from kandinsky_sr.pipeline.warmup import clip_base_resolution, compile_vae_decode, warmup
-    out_path = Path(out)
-    sr_path = out_path.with_name(f"{out_path.stem}_sr{out_path.suffix}")
-    frames_tchw = result.frames[0].permute(1, 0, 2, 3).contiguous().cpu()  # (3,T,H,W) -> (T,3,H,W)
-    # One-time compile work outside the SR pipeline, as kandy-sr does: flex/nabla
-    # attention kernels, then the KVAE decode for the base resolution this clip tiles into.
-    with sr_pipe.offload.use("dit"):
-        warmup(sr_pipe.dit, scale_factor_for(sr_pipe), device)
-    with sr_pipe.offload.use("vae"):
-        compile_vae_decode(sr_pipe, device, bases=[clip_base_resolution(sr_pipe, tuple(frames_tchw.shape[-2:]))])
-    sr_kwargs = {
-        "video": frames_tchw,
-        "audio": result.audio,
-        "fps": fps,
-        "audio_sample_rate": audio_fps,
-        "show_progress": show_progress,
-    }
-    if warmup:
-        logger.info("warmup SR")
-        print("Warmup SR")
-        sr_pipe(**sr_kwargs, save_path=None)
-    _synchronize(device)
-    started = time.perf_counter()
-    sr_result = sr_pipe(**sr_kwargs, save_path=str(sr_path))
-    _synchronize(device)
-    profile.note_sr(time.perf_counter() - started)
+    with profile.measure_sr(device) as sr_pass:
+        sr_pipe = load_sr_pipeline(config, device, force=force, offload_strategy=offload_strategy)
+        if sr_pipe is None:
+            return
+        from kandinsky_sr.pipeline.components import scale_factor_for
+        from kandinsky_sr.pipeline.warmup import clip_base_resolution, compile_vae_decode
+        from kandinsky_sr.pipeline.warmup import warmup as warmup_sr
+
+        out_path = Path(out)
+        sr_path = out_path.with_name(f"{out_path.stem}_sr{out_path.suffix}")
+        frames_tchw = result.frames[0].permute(1, 0, 2, 3).contiguous().cpu()  # (3,T,H,W) -> (T,3,H,W)
+        # One-time compile work outside the SR pipeline, as kandy-sr does: flex/nabla
+        # attention kernels, then the KVAE decode for the base resolution this clip tiles into.
+        with sr_pipe.offload.use("dit"):
+            warmup_sr(sr_pipe.dit, scale_factor_for(sr_pipe), device)
+        with sr_pipe.offload.use("vae"):
+            compile_vae_decode(sr_pipe, device, bases=[clip_base_resolution(sr_pipe, tuple(frames_tchw.shape[-2:]))])
+        sr_kwargs = {
+            "video": frames_tchw,
+            "audio": result.audio,
+            "fps": fps,
+            "audio_sample_rate": audio_fps,
+            "show_progress": show_progress,
+        }
+        if warmup:
+            logger.info("warmup SR")
+            print("Warmup SR")
+            sr_pipe(**sr_kwargs, save_path=None)
+        started = time.perf_counter()
+        sr_result = sr_pipe(**sr_kwargs, save_path=str(sr_path))
+        sr_pass.elapsed = time.perf_counter() - started
+        sr_pass.save = True
     print(f"Saved SR x{sr_pipe.resolution_scale} {tuple(sr_result.frames.shape[-2:])} → {sr_result.path}")
 
 
 @app.command
-def download(name: str, *, cache_dir: str | None = None) -> None:
-    """Download a catalog snapshot when it is not already on disk.
+def bench(
+    *,
+    gpu: int | None = None,
+    prompt: str | None = None,
+    seed: int = 0,
+    mem_threshold: int = 1000,
+    only: Annotated[list[str] | None, cyclopts.Parameter(consume_multiple=True)] = None,
+    accel: Annotated[list[str] | None, cyclopts.Parameter(consume_multiple=True)] = None,
+) -> None:
+    """Time eight t2v generations on one GPU.
 
-    ``name`` is one of ``pro``, ``pro-distill``, ``pro-pretrain``, ``lite``,
-    ``lite-distill``, ``lite-pretrain``. The snapshot goes to
+    Lite and Pro, distilled and not, at SD and Full HD. Each checkpoint
+    is loaded once and reused for both resolutions. Compile is torch.
+    Each cell runs three times and reports the median. Offload is chosen from
+    module sizes and raised when a run runs out of memory. Non-distilled
+    checkpoints use MagCache from the checkpoint file. Profile mode is
+    ``time_mem_module``. JSON files go to
+    ``profiles/`` inside ``$KANDINSKY_HOME/outputs/bench_<date-time>/``.
+    That folder also receives ``module-time-report.html``.
+    ``--gpu`` selects one card. When it is omitted, the first free GPU is used.
+    ``--only pro-sd`` keeps a single cell; repeatable. ``--accel spd``
+    deep-merges ``configs/accelerations/spd.yaml`` into every cell and renames
+    it accordingly (e.g. ``pro-spd-sd``); repeatable.
+    """
+    from kandinsky.tools.bench import run
+
+    raise SystemExit(
+        run(
+            gpu=gpu,
+            prompt=prompt,
+            seed=seed,
+            mem_threshold=mem_threshold,
+            only=only,
+            accel=accel,
+        )
+    )
+
+
+@app.command
+def memfit(
+    *,
+    gpus: Annotated[list[int] | None, cyclopts.Parameter(consume_multiple=True)] = None,
+    prompt: str | None = None,
+    seed: int = 0,
+    mem_threshold: int = 1000,
+) -> None:
+    """Check that consumer presets fit in emulated VRAM.
+
+    The GPUs in this machine stand in for the consumer cards. Each preset in
+    ``kandinsky/configs/devices`` whose comment names 16, 24, or 32 GB is one
+    job. The job ``cudaMalloc``s outside the PyTorch allocator so that much
+    memory stays free, then generates one clip with that preset. Offload,
+    quantization, and the checkpoint come from the preset. SageAttention is
+    used when it is installed; otherwise the job runs on FlashAttention 3 and
+    the command prints the substitution. Jobs run in parallel, one process per
+    GPU. ``--gpus`` selects cards (``--gpus 0 1``). When it is omitted, every
+    free GPU is used. Profile JSON files go to ``profiles/`` inside
+    ``$KANDINSKY_HOME/outputs/memfit_<date-time>/``.
+    """
+    from kandinsky.tools.memfit import run
+
+    raise SystemExit(run(gpus=gpus, prompt=prompt, seed=seed, mem_threshold=mem_threshold))
+
+
+@app.command
+def download(*names: str, cache_dir: str | None = None) -> None:
+    """Download catalog snapshots when they are not already on disk.
+
+    Each name is one of ``pro``, ``pro-distill``, ``pro-pretrain``, ``lite``,
+    ``lite-distill``, ``lite-pretrain``. Snapshots go to
     ``$KANDINSKY_HOME/weights``, or to ``--cache-dir``.
     """
-    from kandinsky.runtime.weights import ensure_checkpoint
+    from kandinsky.runtime.weights import CHECKPOINTS, ensure_checkpoint, get_checkpoint
 
-    print(ensure_checkpoint(name, cache_dir=cache_dir))
+    if not names:
+        known = ", ".join(CHECKPOINTS)
+        raise ValueError(f"pass at least one checkpoint name; known: {known}")
+    for name in names:
+        get_checkpoint(name)
+    for name in names:
+        print(ensure_checkpoint(name, cache_dir=cache_dir))
 
 
 @app.command
 def export(
     *,
-    config: str = _DEFAULT_CONFIG,
+    config: str | None = None,
+    configs: Annotated[list[str] | None, cyclopts.Parameter(consume_multiple=True)] = None,
     out: str | None = None,
     device: str = "cuda:0",
     attention_engine: str | None = None,
@@ -307,7 +463,8 @@ def export(
 
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-    cfg = bind_checkpoint_paths(load_config(config))
+    spec = _resolve_config_spec(config, configs)
+    cfg = bind_checkpoint_paths(load_config(spec))
     aoti = cfg.compile.aoti
     destination = Path(out) if out is not None else export_dir() / "dit_block_aoti.pt2"
     inductor_cache = aoti.cache_dir or str(export_dir() / "inductor")

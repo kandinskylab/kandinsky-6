@@ -35,9 +35,9 @@ dependencies = [
     "av>=18.0.0",
     "bitsandbytes>=0.49.0",
     "cyclopts>=4.22.0",
-    "diffusers>=0.39.0",
+    "diffusers>=0.42.0",
     "huggingface-hub>=1.0",
-    "kandinsky-6-sr>=1.0.0",
+    "kandinsky-6-sr>=1.1.0",
     "librosa>=0.11.0",
     "pydantic>=2.11.0",
     "pyyaml>=6.0.2",
@@ -76,7 +76,7 @@ conflicts = [
 ]
 
 [tool.uv.sources]
-kandinsky-6-sr = { git = "https://github.com/kandinskylab/kandinsky-6-sr", tag = "v1.0.0" }
+kandinsky-6-sr = { git = "https://github.com/kandinskylab/kandinsky-6-sr", tag = "v1.1.0" }
 flash-attn-3 = { index = "pytorch-cu130" }
 torch = [
     { index = "pytorch-cu130", extra = "hopper" },
@@ -102,7 +102,11 @@ include = [
     "assets",
     "LICENSE",
     "JUSTFILE",
+    "docs/just.md",
+    "docs/generation_modes.md",
     "scripts/setup-gpu.sh",
     "scripts/setup-framework.sh",
+    "scripts/generate-framework.sh",
+    "examples/fastvideo_ti2va.py",
     "pyproject.toml",
 ]
