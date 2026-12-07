@@ -7,6 +7,7 @@ exportable and compilable via ``CacheDiT.module``.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 
@@ -38,6 +39,7 @@ class CacheDiT(MagCache, NaviCache, AdaTaylorCache, DiCache, nn.Module):
     def __init__(self, dit: nn.Module):
         super().__init__()
         self.module = dit
+        self._cache_suspension_depth = 0
         self.mode: CacheMode = "none"
         self._mag: dict | None = None
         self._navi: dict | None = None
@@ -246,7 +248,21 @@ class CacheDiT(MagCache, NaviCache, AdaTaylorCache, DiCache, nn.Module):
     # Forward dispatch
     # ------------------------------------------------------------------
 
+    @contextmanager
+    def suspend_cache(self):
+        """Run transition evaluations densely without advancing cache histories."""
+        self._cache_suspension_depth += 1
+        try:
+            yield
+        finally:
+            self._cache_suspension_depth -= 1
+
     def forward(self, *args, **kwargs):
+        if self._cache_suspension_depth:
+            output = self.module(*args, **kwargs)
+            if self.mode == "dicache" and self._di is not None:
+                self._di.stats["alignment_forwards"] += 1
+            return output
         if self.mode == "none":
             return self.module(*args, **kwargs)
         if self.mode == "magcache":

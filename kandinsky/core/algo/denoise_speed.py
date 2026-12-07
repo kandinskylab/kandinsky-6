@@ -15,6 +15,7 @@ having been advanced to it.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from typing import Any, Literal
 
 import torch
@@ -84,13 +85,18 @@ def _align_audio(  # noqa: PLR0913
         raise ValueError("audio alignment needs an audio latent")
 
     align_timesteps = torch.linspace(float(t_start), float(t_end), substeps + 1, device=audio.device, dtype=dtype)
-    aligned = denoise_loop(
-        bundle=bundle,
-        timesteps=align_timesteps,
-        sample_video=False,
-        sample_audio=True,
-        **loop_kwargs,
-    )
+    dit = loop_kwargs["dit"]
+    # Alignment has a different video/audio clock; keep it out of DiCache's
+    # regular-step schedule and residual trajectory.
+    context = dit.suspend_cache() if getattr(dit, "mode", None) == "dicache" else nullcontext()
+    with context:
+        aligned = denoise_loop(
+            bundle=bundle,
+            timesteps=align_timesteps,
+            sample_video=False,
+            sample_audio=True,
+            **loop_kwargs,
+        )
     assert aligned.audio is not None
     return aligned.audio
 

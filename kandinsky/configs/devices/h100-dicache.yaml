@@ -3,7 +3,7 @@ checkpoint: pro
 cache:
   mode: dicache
   dicache:
-    thresh: 0.1
+    thresh: 0.2
     probe_depth: 1
     retention_ratio: 0.2
 offload:

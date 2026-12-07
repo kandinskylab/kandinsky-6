@@ -78,9 +78,9 @@ def reject_incompatible_speed(cfg: Any, cache_mode: str | None) -> None:
     ``CacheDiT.invalidate_shape_state()`` at every DCT transition so residuals
     sized for the previous grid are dropped, while per-step counters and
     scalar statistics (Kalman ratio, accumulated error) are preserved.
+    DiCache additionally suspends caching during audio alignment; those calls
+    are tracked separately from its regular denoising schedule.
     """
-    if cfg.speed.enabled and cache_mode == "dicache":
-        raise ValueError("SPEED is incompatible with DiCache: transition alignment adds extra evaluations")
     del cache_mode  # intentionally unused — all cache modes are supported
     if not cfg.speed.enabled:
         return

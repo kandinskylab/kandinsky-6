@@ -44,7 +44,7 @@ class DiCacheState:
         self.count = 0
         self.branches = [dict(previous=None, error=0., probes=[], residuals=[]) for _ in range(2)]
         self.stats = dict(computed_forwards=0, skipped_forwards=0, total_forwards=0,
-                          block_evaluations=0, decisions=[])
+                          block_evaluations=0, alignment_forwards=0, decisions=[])
 
     def run(self, inputs, run_blocks):
         branches = 1 if self.no_cfg else 2
@@ -56,7 +56,7 @@ class DiCacheState:
         probe = run_blocks(inputs, 0, cfg.probe_depth)
         self.stats['block_evaluations'] += cfg.probe_depth
         warmup = max(2, math.ceil(self.num_steps * cfg.retention_ratio))
-        full = step < warmup or step == self.num_steps - 1 or st['previous'] is None
+        full = step < warmup or step == self.num_steps - 1 or st['previous'] is None or len(st['residuals']) < 2
         if not full:
             # A large video tensor must not hide changes in the shorter audio stream.
             changes = torch.stack([_l1(x - y) / _l1(y).clamp_min(1e-8)

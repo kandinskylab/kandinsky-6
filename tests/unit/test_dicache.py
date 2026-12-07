@@ -142,7 +142,7 @@ def test_pipeline_can_select_dicache_from_config_without_loading_weights():
     _apply_cache(pipe, cfg.cache, 'dicache', force=True)
     assert pipe.dit.mode == 'dicache'
     assert pipe.dit._di.num_steps == 50
-    assert pipe.dit._di.config.thresh == .1
+    assert pipe.dit._di.config.thresh == .2
 
 
 @torch.inference_mode()
@@ -200,9 +200,8 @@ def test_shape_invalidation_preserves_schedule_and_forces_full_refresh():
     assert cache.last_generation_stats['total_forwards'] == 4
 
 
-def test_speed_with_dicache_is_rejected_before_sampling():
+def test_speed_with_dicache_is_allowed_before_sampling():
     from types import SimpleNamespace
     from kandinsky.runtime.speed import reject_incompatible_speed
     cfg = SimpleNamespace(speed=SimpleNamespace(enabled=True), piflow=SimpleNamespace(enabled=False))
-    with pytest.raises(ValueError, match='DiCache'):
-        reject_incompatible_speed(cfg, 'dicache')
+    reject_incompatible_speed(cfg, 'dicache')
