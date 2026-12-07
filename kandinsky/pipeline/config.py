@@ -37,6 +37,7 @@ from kandinsky.runtime.compile import AotiCompileConfig, CompileConfig
 from kandinsky.runtime.kernels import AttentionConfig
 from kandinsky.runtime.offload import OffloadConfig
 from kandinsky.runtime.profile import ProfileConfig, ProfileMode
+from kandinsky.runtime.quantize.config import DiTQuantizationConfig
 from kandinsky.runtime.sampler import PiFlowConfig
 from kandinsky.runtime.speed import SpeedConfig
 
@@ -50,6 +51,7 @@ __all__ = (
     "CacheModeName",
     "CompileConfig",
     "DiTConfig",
+    "DiTQuantizationConfig",
     "GenerationConfig",
     "MagCacheConfig",
     "NaviCacheConfig",
@@ -66,13 +68,14 @@ __all__ = (
 )
 
 
-BeautifierName = Literal["none", "qwen25", "qwen35_9b", "qwen38_27b", "gigachat"]
+BeautifierName = Literal["none", "qwen25", "qwen35", "qwen35_9b", "qwen38_27b", "gigachat"]
 
 
 class BeautifierConfig(_Cfg):
     """Prompt beautifier selected by name.
 
-    ``qwen25`` reuses the text encoder. ``qwen35_9b``, ``qwen38_27b``, and
+    ``qwen25`` reuses the text encoder. ``qwen35`` uses a separate Qwen3.5-9B
+    with plain v14 audio-video prompts and verification. ``qwen35_9b``, ``qwen38_27b``, and
     ``gigachat`` are registered by the internal package. ``model_path`` is a
     local snapshot for the Qwen variants.
     """
@@ -196,12 +199,27 @@ class PipelineConfig(_Cfg):
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
     compile: CompileConfig = Field(default_factory=CompileConfig)
     attention: AttentionConfig = Field(default_factory=AttentionConfig)
+    quantization: DiTQuantizationConfig = Field(default_factory=DiTQuantizationConfig)
     sr: SRConfig = Field(default_factory=SRConfig)
 
     @model_validator(mode="after")
     def _audio_components_together(self) -> PipelineConfig:
         if (self.audio_vae is None) != (self.vocoder is None):
             raise ValueError("audio_vae and vocoder must be configured together")
+        return self
+
+    @model_validator(mode="after")
+    def _automatic_int8_checkpoint(self) -> PipelineConfig:
+        if self.paths.dit == "auto" and self.quantization.method != "int8_convrot":
+            raise ValueError("paths.dit: auto requires quantization.method: int8_convrot")
+        return self
+
+    @model_validator(mode="after")
+    def _quantized_export(self) -> PipelineConfig:
+        if self.paths.dit_export is not None:
+            from kandinsky.runtime.aoti import reject_incompatible_aoti
+
+            reject_incompatible_aoti(self)
         return self
 
 
@@ -283,16 +301,19 @@ def _expand_dit(raw: dict) -> dict:
 def _compose(raw: dict) -> dict:
     """Fill a device preset from the checkpoint file it names.
 
-    A preset without ``paths`` is a device file. Its ``checkpoint`` selects
-    ``configs/checkpoints/<name>.yaml``. Sections in the preset override that file.
+    A preset without complete component paths inherits the file named by
+    ``checkpoint`` from ``configs/checkpoints``. Sections in the preset,
+    including partial path overrides, override that file.
     """
-    if "paths" in raw:
+    paths = raw.get("paths")
+    complete_paths = isinstance(paths, dict) and {"dit", "vae", "qwen", "clip"}.issubset(paths)
+    if "paths" in raw and (not isinstance(paths, dict) or complete_paths):
         return _expand_dit(raw)
     name = raw.get("checkpoint")
     if not isinstance(name, str) or not name:
         raise ValueError("a device config must set checkpoint")
     base = _expand_dit(_read_mapping(_checkpoint_file(name)))
-    return _deep_merge(base, raw)
+    return _expand_dit(_deep_merge(base, raw))
 
 
 def _resolve_token(name: str) -> Path:

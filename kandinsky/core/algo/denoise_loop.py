@@ -88,6 +88,7 @@ def denoise_loop(
     scale_factor: tuple[float, float, float] = (1.0, 1.0, 1.0),
     progress_callback=None,
     timesteps: Tensor | None = None,
+    on_step_start=None,
 ) -> LatentBundle:
     """Single-device Euler denoising loop for T2V and T2VA.
 
@@ -134,7 +135,9 @@ def denoise_loop(
     image = image if image is not None else ImageCondition.parse("pretrain")
     reference_count = image.reference_count
 
-    for t, dt in zip(timesteps[:-1], torch.diff(timesteps)):
+    for step_index, (t, dt) in enumerate(zip(timesteps[:-1], torch.diff(timesteps))):
+        if on_step_start is not None:
+            on_step_start(step_index)
         t_step: Tensor | list[Tensor] = t.unsqueeze(0).expand(bs) * 1000  # (bs,)
 
         model_input_v = (

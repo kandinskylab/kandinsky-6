@@ -54,6 +54,9 @@ Repository = "https://github.com/kandinskylab/kandinsky-6"
 # hopper: SM 9.0, CUDA 13.0, FA3.
 # consumer: SM 8.0 / 8.6 / 8.9 / 12.0 / 12.1, CUDA 13.0. Sage is compiled afterwards.
 [project.optional-dependencies]
+int8 = [
+    "comfy-kitchen==0.2.41",
+]
 hopper = [
     "torch==2.14.1",
     "torchvision==0.29.1",
@@ -104,6 +107,8 @@ include = [
     "JUSTFILE",
     "docs/just.md",
     "docs/generation_modes.md",
+    "docs/beautifier.md",
+    "docs/quantization.md",
     "scripts/setup-gpu.sh",
     "scripts/setup-framework.sh",
     "scripts/generate-framework.sh",

@@ -603,10 +603,14 @@ def _effective_run(pipe: Any, raw: Mapping[str, Any], seed: int | None) -> dict[
         return getattr(pipe, attr, None) if value is None else value
 
     config = getattr(pipe, "config", None)
+    quantization = getattr(getattr(config, "quantization", None), "method", "none")
     run: dict[str, Any] = {
         "checkpoint": None if config is None else config.checkpoint,
         "device": str(getattr(pipe, "device", "")),
         "attention_engine": getattr(pipe, "attention_engine", None),
+        "attention_exact_initial_steps": getattr(getattr(config, "attention", None), "exact_initial_steps", 0),
+        "attention_exact_boundary_blocks": getattr(getattr(config, "attention", None), "exact_boundary_blocks", 0),
+        "attention_exact_engine": getattr(getattr(config, "attention", None), "exact_engine", "sdpa"),
         "cache_mode": getattr(pipe, "cache_mode", None),
         "offload_strategy": getattr(pipe, "offload_strategy", None),
         "height": chosen("height", "height"),
@@ -616,6 +620,8 @@ def _effective_run(pipe: Any, raw: Mapping[str, Any], seed: int | None) -> dict[
         "guidance_weight": chosen("guidance_weight", "guidance_weight"),
         "scheduler_scale": chosen("scheduler_scale", "scheduler_scale"),
         "seed": seed,
+        "dit_quantization": quantization,
+        "quantization_backend": "comfy_kitchen.cuda" if quantization == "int8_convrot" else None,
     }
     beautifier = getattr(getattr(pipe, "beautifier", None), "name", None)
     if isinstance(beautifier, str):

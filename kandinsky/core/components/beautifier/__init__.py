@@ -1,6 +1,6 @@
 """Named prompt beautifiers. The pipeline picks one by ``beautifier.name``.
 
-Public names: ``none``, ``qwen25``.
+Public names: ``none``, ``qwen25``, ``qwen35``.
 ``qwen35_9b``, ``qwen38_27b``, and ``gigachat`` are registered by the
 ``kandinsky.beautifiers`` entry point from the internal package.
 """
@@ -12,11 +12,13 @@ from importlib.metadata import entry_points
 
 from .base import NullBeautifier, PromptBeautifier
 from .qwen25 import Qwen25Beautifier
+from .qwen35 import Qwen35Beautifier
 
 __all__ = (
     "NullBeautifier",
     "PromptBeautifier",
     "Qwen25Beautifier",
+    "Qwen35Beautifier",
     "build_beautifier",
     "register_beautifier",
 )
@@ -54,3 +56,4 @@ def _load_plugins() -> None:
 
 register_beautifier("none", lambda model_path: NullBeautifier())
 register_beautifier("qwen25", lambda model_path: Qwen25Beautifier())
+register_beautifier("qwen35", lambda model_path: Qwen35Beautifier(model_path))

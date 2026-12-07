@@ -60,6 +60,7 @@ def piflow_denoise_loop(  # noqa: PLR0913, PLR0915
     shift: float | None = None,
     num_policy_substeps: int = 128,
     progress_callback=None,
+    on_step_start=None,
 ) -> LatentBundle:
     """Run the reference multimodal DX/π-Flow schedule without CFG."""
     del scale_factor
@@ -91,6 +92,8 @@ def piflow_denoise_loop(  # noqa: PLR0913, PLR0915
     audio_time_scale = 1000.0 if sample_audio else 0.0
 
     for step_id in range(num_steps):
+        if on_step_start is not None:
+            on_step_start(step_id)
         is_final_step = step_id == num_steps - 1
         segment_size = base_segment_size * (final_step_size_scale if is_final_step else 1.0)
         tau_src = raw_t_src

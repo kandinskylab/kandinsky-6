@@ -457,6 +457,7 @@ def export(
         build_example_kwargs,
         compile_aoti,
         export_visual_block,
+        reject_incompatible_aoti,
         save_exported_program,
     )
     from kandinsky.runtime.kernels import bind_attention
@@ -464,7 +465,10 @@ def export(
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
     spec = _resolve_config_spec(config, configs)
-    cfg = bind_checkpoint_paths(load_config(spec))
+    cfg = load_config(spec)
+    requested = attention_engine if attention_engine is not None else cfg.attention.engine
+    reject_incompatible_aoti(cfg, requested, exporting=True)
+    cfg = bind_checkpoint_paths(cfg)
     aoti = cfg.compile.aoti
     destination = Path(out) if out is not None else export_dir() / "dit_block_aoti.pt2"
     inductor_cache = aoti.cache_dir or str(export_dir() / "inductor")

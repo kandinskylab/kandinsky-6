@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from kandinsky.core import ports
+from kandinsky.core.algo.generation import ImageCondition
 from kandinsky.core.algo.conditioning import (
     encode_audio_condition,
     encode_video_condition,
@@ -35,6 +36,7 @@ from kandinsky.core.types import LatentBundle, TextEmbeds
 
 def test_public_contract_exports_the_canonical_types_and_functions() -> None:
     expected = {
+        "ImageCondition": ImageCondition,
         "LatentBundle": LatentBundle,
         "TextEmbeds": TextEmbeds,
         "prepare_video_latents": prepare_video_latents,

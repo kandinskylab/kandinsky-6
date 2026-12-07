@@ -119,6 +119,7 @@ def denoise_speed(  # noqa: PLR0913
     scale_factor: tuple[float, float, float] = (1.0, 1.0, 1.0),
     image: ImageCondition | None = None,
     progress_callback: Callable[[], None] | None = None,
+    on_step_start: Callable[[int], None] | None = None,
 ) -> LatentBundle:
     """Run the SPEED trajectory and return the full-resolution latent bundle.
 
@@ -186,6 +187,10 @@ def denoise_speed(  # noqa: PLR0913
             timesteps=schedule[stage.step_start : stage.step_end + 1],
             sample_audio=sample_audio,
             progress_callback=progress_callback,
+            on_step_start=(
+                (lambda step, offset=stage.step_start: on_step_start(offset + step))
+                if on_step_start is not None else None
+            ),
             **forward_kwargs,
         )
         assert result.video is not None  # denoise_loop preserves the video latent
@@ -233,6 +238,12 @@ def denoise_speed(  # noqa: PLR0913
                 dtype=schedule.dtype,
                 loop_kwargs={
                     **forward_kwargs,
+                    # Alignment forwards share the upcoming sampler step;
+                    # they must not reset the initial-step protection.
+                    "on_step_start": (
+                        (lambda _step, offset=stage.step_end: on_step_start(offset))
+                        if on_step_start is not None else None
+                    ),
                     "visual_rope": _stage_visual_rope(
                         build_visual_rope,
                         next_stage.latent_hw,

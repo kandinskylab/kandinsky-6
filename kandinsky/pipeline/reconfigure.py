@@ -18,7 +18,7 @@ from kandinsky.core.components.beautifier import build_beautifier
 from kandinsky.core.components.text_embedder import Kandinsky6TextEmbedder
 from kandinsky.core.components.vae_audio import build_audio_vae, build_vocoder
 from kandinsky.core.components.vae_video import build_vae
-from kandinsky.runtime.aoti import bind_aoti_to_visual_blocks
+from kandinsky.runtime.aoti import bind_aoti_to_visual_blocks, reject_incompatible_aoti
 from kandinsky.runtime.cache import CacheDiT
 from kandinsky.runtime.compile import DiTCompiler, restore_execution
 from kandinsky.runtime.kernels import bind_attention, rebind_attention
@@ -52,6 +52,15 @@ def reconfigure(
     if not isinstance(cfg, PipelineConfig):
         config_path = cfg if isinstance(cfg, (str, Path)) else tuple(cfg)
         cfg = _load_bound(cfg)
+    reject_incompatible_aoti(cfg, attention_engine)
+    if cfg.quantization.method == "int8_convrot":
+        from kandinsky.runtime.quantize.int8_convrot import require_int8_runtime
+
+        require_int8_runtime(pipe.device)
+        if cfg.paths.dit == "auto":
+            from .factory import bind_checkpoint_paths  # noqa: PLC0415
+
+            cfg = bind_checkpoint_paths(cfg)
     launch_overrides = diff_launch_overrides(
         cfg,
         attention_engine=attention_engine,
@@ -80,11 +89,22 @@ def reconfigure(
 
     _restore_when_offload_ends(pipe, strategy)
     load_device = torch.device("cpu") if strategy != "none" else pipe.device
-    attention_changed = getattr(pipe, "attention_engine", None) != engine
+    attention_changed = (
+        getattr(pipe, "attention_engine", None) != engine
+        or prev is not None and (
+            prev.attention.exact_initial_steps != cfg.attention.exact_initial_steps
+            or prev.attention.exact_boundary_blocks != cfg.attention.exact_boundary_blocks
+            or prev.attention.exact_engine != cfg.attention.exact_engine
+        )
+    )
     if dit_replaced:
         _replace_dit(pipe, cfg, engine, load_device)
     elif attention_changed:
-        rebind_attention(pipe.raw_dit, engine)
+        rebind_attention(
+            pipe.raw_dit, engine, exact_initial_steps=cfg.attention.exact_initial_steps,
+            exact_boundary_blocks=cfg.attention.exact_boundary_blocks,
+            exact_engine=cfg.attention.exact_engine,
+        )
 
     # Compiled and AOTI graphs capture the attention kernel. Python forwards
     # (`compile: none`) read the slot on each call, so they stay as they are.
@@ -169,6 +189,7 @@ def _dit_needs_reload(prev: PipelineConfig | None, cfg: PipelineConfig) -> bool:
         or prev.paths.dit != cfg.paths.dit
         or prev.piflow.enabled != cfg.piflow.enabled
         or prev.piflow.dx_num_grid_points != cfg.piflow.dx_num_grid_points
+        or prev.quantization != cfg.quantization
     )
 
 

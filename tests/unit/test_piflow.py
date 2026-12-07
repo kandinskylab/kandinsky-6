@@ -4,6 +4,7 @@ import torch
 from torch import Tensor, nn
 
 from kandinsky.core.algo.piflow_sampler import piflow_denoise_loop
+from kandinsky.core.algo.generation import ImageCondition
 from kandinsky.core.types import LatentBundle, TextEmbeds
 
 
@@ -55,8 +56,7 @@ def test_piflow_restores_both_tail_references_at_every_step() -> None:
         text_rope=[],
         num_steps=expected_calls,
         scheduler_scale=1.0,
-        first_frames=references,
-        visual_cond_scheme="tail_cond_first_frame",
+        image=ImageCondition.parse("tail_cond_first_frame").with_frames(references),
         num_policy_substeps=2,
     )
     assert dit.calls == expected_calls

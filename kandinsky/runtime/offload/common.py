@@ -33,7 +33,7 @@ def _pin_module(module: Any) -> None:
         if p.device.type == "cpu" and not p.is_pinned():
             p.data = p.data.pin_memory()
     for b in module.buffers(recurse=True):
-        if b.device.type == "cpu" and b.is_floating_point() and not b.is_pinned():
+        if b.device.type == "cpu" and (b.is_floating_point() or b.dtype == torch.int8) and not b.is_pinned():
             b.data = b.data.pin_memory()
 
 

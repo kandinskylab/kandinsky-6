@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
@@ -33,6 +34,7 @@ from ..core.ports import (
 )
 from ..core.types import Kandinsky6PipelineOutput, LatentBundle
 from ..runtime.cache import CacheDiT, CacheMode
+from ..runtime.kernels import attention_step_callback
 from ..runtime.offload import NoOpOffload, OffloadHandle, OffloadStrategy
 from ..runtime.profile import NoOpProfile
 from ..runtime.speed import SpeedConfig
@@ -341,19 +343,40 @@ class Kandinsky6Pipeline:
         beautifier = self.beautifier
         if beautifier.name == "none":
             return list(captions)
+        independent = not getattr(beautifier, "uses_text_embedder", True)
+        if independent and self.offload.releases("text_embedder"):
+            # NF4/drop-on-exit encoders can already be resident after factory
+            # construction. Release them even on the first expansion call.
+            self.offload.release("text_embedder")
         image_items = images if images is not None else [None] * len(captions)
         expanded = []
         for index, (caption, image_item) in enumerate(zip(captions, image_items, strict=True)):
+            item_seed = (seed + index) % 2**32 if independent and seed is not None else (seed if index == 0 else None)
+            compute = {"device": self.device} if independent else {}
             expanded.append(
                 beautifier.expand(
                     caption,
                     image=image_item,
                     audio=do_audio,
-                    seed=seed if index == 0 else None,
+                    seed=item_seed,
                     text_embedder=self.text_embedder,
+                    **compute,
                 )
             )
         return expanded
+
+    @contextmanager
+    def _caption_stage(self, texts, *, images, do_audio, seed, expanded_captions=None):
+        # Independent beautifiers must release their GPU before encoder staging
+        # starts (which also prefetches the much larger DiT).
+        independent = not getattr(self.beautifier, "uses_text_embedder", True)
+        captions = expanded_captions
+        if independent and captions is None:
+            captions = self._expand_captions(texts, images=images, do_audio=do_audio, seed=seed)
+        with self.offload.use("text_embedder", prefetch="dit"):
+            if not independent:
+                captions = self._expand_captions(texts, images=images, do_audio=do_audio, seed=seed)
+            yield captions
 
     @_profile_call
     @_release_modules_after_call
@@ -466,6 +489,11 @@ class Kandinsky6Pipeline:
         dit = raw
         height = request.height
         width = request.width
+        expanded_captions = None
+        if not getattr(self.beautifier, "uses_text_embedder", True):
+            expanded_captions = self._expand_captions(
+                request.texts, images=request.images, do_audio=request.do_audio, seed=request.seed,
+            )
         first_frames = None
         last_frames = None
         if request.images is not None:
@@ -580,15 +608,10 @@ class Kandinsky6Pipeline:
                     torch.as_tensor(source_audio, device=self.device), self.audio_vae
                 )
 
-        with self.offload.use("text_embedder", prefetch="dit"):
-            # Qwen stays on CPU until this stage. Expanding outside it runs the
-            # beautifier on the host.
-            captions = self._expand_captions(
-                request.texts,
-                images=request.images,
-                do_audio=request.do_audio,
-                seed=request.seed,
-            )
+        with self._caption_stage(
+            request.texts, images=request.images, do_audio=request.do_audio,
+            seed=request.seed, expanded_captions=expanded_captions,
+        ) as captions:
             self.profile.note_prompt(captions[0] if len(captions) == 1 else list(captions))
             text_embeds, text_cu_seqlens, attention_mask = self.text_embedder.encode(captions)
             # PiFlow uses implicit CFG, so the negative prompt is not encoded.
@@ -791,6 +814,7 @@ class Kandinsky6Pipeline:
                         shift=self.piflow_conf.shift,
                         num_policy_substeps=self.piflow_conf.num_policy_substeps,
                         progress_callback=callback,
+                        on_step_start=attention_step_callback(self.raw_dit),
                     )
                 return denoise_loop(
                     bundle=prepared.bundle,
@@ -812,6 +836,7 @@ class Kandinsky6Pipeline:
                     visual_token_type_ids=prepared.visual_token_type_ids,
                     scale_factor=self.scale_factor,
                     progress_callback=callback,
+                        on_step_start=attention_step_callback(self.raw_dit),
                 )
         finally:
             if progress_bar is not None:
@@ -857,6 +882,7 @@ class Kandinsky6Pipeline:
             scale_factor=self.scale_factor,
             image=request.image,
             progress_callback=callback,
+            on_step_start=attention_step_callback(self.raw_dit),
         )
 
     def _decode(self, prepared: _Prepared, bundle: LatentBundle) -> Kandinsky6PipelineOutput:

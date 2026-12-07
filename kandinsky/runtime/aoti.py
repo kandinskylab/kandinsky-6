@@ -35,6 +35,24 @@ from .compile import install_forward
 logger = logging.getLogger("kandinsky")
 
 
+def reject_incompatible_aoti(config: Any, attention_engine: str | None = None, *, exporting: bool = False) -> None:
+    """Reject policies the shared floating-point block artifact cannot represent.
+
+    A bound package captures its attention implementation. It has no metadata
+    for rebinding Kitchen, quantized weights or per-step/per-block guards.
+    Exporting one guarded block also cannot represent all remaining blocks.
+    """
+    if not exporting and config.paths.dit_export is None:
+        return
+    if config.quantization.method != "none":
+        raise ValueError("INT8 ConvRot does not support AOTI; use eager or compile.strategy: torch")
+    engine = attention_engine if attention_engine is not None else config.attention.engine
+    if engine == "kitchen_int8":
+        raise ValueError("Kitchen INT8 attention does not support AOTI; use eager or compile.strategy: torch")
+    if config.attention.exact_initial_steps or config.attention.exact_boundary_blocks:
+        raise ValueError("Selective attention cannot rebind kernels captured in AOTI paths.dit_export")
+
+
 def build_example_kwargs(  # noqa: PLR0913
     dit: DiffusionTransformer3D,
     *,

@@ -56,6 +56,8 @@ An NVIDIA GPU. You need [uv](https://docs.astral.sh/uv/) and [just](https://just
 
 The recipe index is [docs/just.md](docs/just.md). The default call is text to video with audio. One image starts from a reference frame, two images set the first and last frames, an audio file drives the video, and a video file drives the audio. The Python calls and `just generate` flags are in [Generation modes](docs/generation_modes.md).
 
+An optional single-GPU Qwen3.5-9B prompt beautifier with language and quote verification is described in [Prompt beautification](docs/beautifier.md).
+
 ```bash
 git clone https://github.com/kandinskylab/kandinsky-6.git
 cd kandinsky-6

@@ -10,8 +10,9 @@ from ..core.components.dit import DiffusionTransformer3D
 from ..core.components.text_embedder import Kandinsky6TextEmbedder
 from ..core.components.vae_audio import build_audio_vae, build_vocoder
 from ..core.components.vae_video import build_vae
+from ..runtime.aoti import reject_incompatible_aoti
 from ..runtime.cache import CacheDiT
-from ..runtime.kernels import bind_attention
+from ..runtime.kernels import bind_attention, rebind_attention
 from ..runtime.offload import OffloadHandle, OffloadStrategy, build_offload, reject_release_without_offload
 from ..runtime.profile import attach_profile, diff_launch_overrides
 from ..runtime.sampler import dit_class, reject_incompatible_cache
@@ -39,6 +40,12 @@ def _under_snapshot(root: Path, value: str) -> str:
 
 def bind_checkpoint_paths(cfg: PipelineConfig) -> PipelineConfig:
     """Join relative component paths to the downloaded checkpoint snapshot."""
+    if cfg.quantization.method == "int8_convrot" and cfg.paths.dit == "auto":
+        from ..runtime.quantize.paths import prepared_int8_checkpoint
+
+        cfg = cfg.model_copy(update={
+            "paths": cfg.paths.model_copy(update={"dit": str(prepared_int8_checkpoint(cfg.checkpoint))})
+        })
     paths = cfg.paths
     relatives = [paths.dit, paths.vae, paths.qwen, paths.clip]
     if paths.dit_export is not None:
@@ -49,7 +56,14 @@ def bind_checkpoint_paths(cfg: PipelineConfig) -> PipelineConfig:
         relatives.append(cfg.vocoder.ckpt)
     if all(Path(item).is_absolute() for item in relatives):
         return cfg
-    root = ensure_checkpoint(cfg.checkpoint)
+    candidate = Path(paths.dit).parent.parent
+    full_int8_bundle = (
+        cfg.quantization.method == "int8_convrot"
+        and Path(paths.dit).is_absolute()
+        and Path(paths.dit).parent.name == "transformer"
+        and (candidate / "model_index.json").is_file()
+    )
+    root = candidate if full_int8_bundle else ensure_checkpoint(cfg.checkpoint)
     update: dict = {
         "paths": paths.model_copy(
             update={
@@ -150,10 +164,22 @@ def create_bare_dit(
             )
         dit = dit_type(**dit_kwargs)
 
-    load_bf16_checkpoint(dit, cfg.paths.dit)
+    if cfg.quantization.method == "int8_convrot":
+        if cfg.paths.dit_export is not None:
+            raise ValueError("INT8 ConvRot cannot bind a floating-point AOTI paths.dit_export")
+        from ..runtime.quantize.checkpoint import load_int8_checkpoint
+
+        load_int8_checkpoint(dit, cfg.paths.dit)
+    else:
+        load_bf16_checkpoint(dit, cfg.paths.dit)
 
     materialize_meta_buffers(dit, torch.device("cpu"))
     dit = dit.to(device).eval()
+    rebind_attention(
+        dit, attention_engine, exact_initial_steps=cfg.attention.exact_initial_steps,
+        exact_boundary_blocks=cfg.attention.exact_boundary_blocks,
+        exact_engine=cfg.attention.exact_engine,
+    )
     return dit
 
 
@@ -164,8 +190,13 @@ def _build_pipeline(
     cache_mode: str | None = None,
     offload_strategy: OffloadStrategy | None = None,
 ) -> Kandinsky6Pipeline:
-    cfg = bind_checkpoint_paths(cfg)
     device = torch.device(device)
+    reject_incompatible_aoti(cfg, attention_engine)
+    if cfg.quantization.method == "int8_convrot":
+        from ..runtime.quantize.int8_convrot import require_int8_runtime
+
+        require_int8_runtime(device)
+    cfg = bind_checkpoint_paths(cfg)
     # TF32 for any residual float32 matmuls (bf16 hot path unchanged).
     torch.set_float32_matmul_precision("high")
     gen = cfg.generation

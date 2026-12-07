@@ -4,8 +4,6 @@ The Kandinsky pipeline. Framework ports have their own guides: [vLLM-Omni](quick
 
 An NVIDIA GPU and Python 3.13 or 3.14. You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/). Run every recipe from the repository root.
 
-`$KANDINSKY_HOME` is the root for weights, logs, and runs. When it is unset, that root is `~/.cache/kandinsky`.
-
 ## Setup
 
 ```bash
@@ -30,11 +28,7 @@ just download pro-distill
 just download lite pro
 ```
 
-Downloads each named catalog snapshot into `$KANDINSKY_HOME/weights` when it is not already there. Names: `pro`, `pro-distill`, `pro-pretrain`, `lite`, `lite-distill`, `lite-pretrain`.
-
-```bash
-just download pro-distill --cache-dir /path/to/weights
-```
+Downloads each named model from Hugging Face when it is not already cached. Names: `pro`, `pro-distill`, `pro-pretrain`, `lite`, `lite-distill`, `lite-pretrain`.
 
 `just generate` also downloads the checkpoint named in the config if it is not already on disk.
 
@@ -44,7 +38,7 @@ just download pro-distill --cache-dir /path/to/weights
 just generate 'A cat is lying on a mat, turns toward the camera, opens its mouth and says <S>Hello<E>'
 ```
 
-The first run downloads [Kandinsky-6.0-Pro-distill-5s](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-distill-5s-Diffusers) into `$KANDINSKY_HOME/weights`. Without `--out`, the clip is `$KANDINSKY_HOME/outputs/generate_<YYYY-MM-DDTHH-MM-SS>/generations/output.mp4`. That folder also holds `launch.json`, `expanded_prompt.txt`, `logs/`, and `profiles/`.
+The first run downloads [Kandinsky-6.0-Pro-distill-5s](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-distill-5s-Diffusers) automatically. Use `--out clip.mp4` to choose the output filename.
 
 Anything after the prompt is a `kandy generate` flag:
 
@@ -82,6 +76,9 @@ just generate 'A cat is lying on a mat, turns toward the camera, opens its mouth
 | `--no-progress` | Hide the step bar |
 
 Presets live in `kandinsky/configs/{devices,checkpoints,accelerations}/`. Device presets pre-validate one GPU, checkpoint tokens override the model, and acceleration tokens flip a coordinated subset of sampler-level settings.
+
+Prepared INT8 ConvRot transformers are supported through an optional kernel
+dependency; see [quantized inference](../quantization.md) for setup and config.
 
 ## Super-resolution
 

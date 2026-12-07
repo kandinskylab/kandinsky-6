@@ -76,6 +76,11 @@ CHECKPOINTS: dict[str, Checkpoint] = {
     "lite-pretrain": Checkpoint(_LITE_PRETRAIN, 27_738_988_108),  # 27.74 GB
 }
 
+INT8_CHECKPOINTS: dict[str, Checkpoint] = {
+    "pro": Checkpoint("kandinskylab/Kandinsky-6.0-Pro-5s-INT8-ConvRot", 64_622_917_596),
+    "pro-distill": Checkpoint("kandinskylab/Kandinsky-6.0-Pro-distill-5s-INT8-ConvRot", 55_233_092_916),
+}
+
 
 def get_checkpoint(name: str) -> Checkpoint:
     try:
@@ -138,6 +143,26 @@ def _snapshot_ready(snapshot: Path) -> bool:
     return all((snapshot / name).is_file() for name in _COMPONENT_FILES) and _text_encoder_ready(snapshot)
 
 
+def _int8_snapshot_ready(snapshot: Path) -> bool:
+    """A prepared bundle also needs its component configs and tokenizers."""
+    metadata = (
+        "model_index.json",
+        "transformer/config.json",
+        "vae/config.json",
+        "audio_vae/config.json",
+        "vocoder/config.json",
+        "text_encoder/config.json",
+        "text_encoder/preprocessor_config.json",
+        "text_encoder/tokenizer.json",
+        "text_encoder/tokenizer_config.json",
+        "text_encoder_2/config.json",
+        "tokenizer_2/tokenizer.json",
+        "tokenizer_2/tokenizer_config.json",
+        "scheduler/scheduler_config.json",
+    )
+    return _snapshot_ready(snapshot) and all((snapshot / name).is_file() for name in metadata)
+
+
 def _local_snapshot(kwargs: dict[str, str]) -> Path | None:
     try:
         return Path(snapshot_download(**kwargs, local_files_only=True))
@@ -198,6 +223,18 @@ def ensure_checkpoint(name: str, *, cache_dir: str | Path | None = None) -> Path
     )
     logger.info("%s → %s", name, path)
     return path
+
+
+def ensure_int8_checkpoint(name: str, *, cache_dir: str | Path | None = None) -> Path:
+    """Download the complete prepared model without fetching the floating DiT."""
+    if name not in INT8_CHECKPOINTS:
+        raise ValueError(f"No published INT8 bundle for {name!r}; use an explicit local paths.dit.")
+    return _ensure_snapshot(
+        INT8_CHECKPOINTS[name],
+        _cache_root(cache_dir),
+        revision=CHECKPOINT_REVISION,
+        ready=_int8_snapshot_ready,
+    )
 
 
 def materialize_meta_buffers(module: nn.Module, device: torch.device) -> None:
