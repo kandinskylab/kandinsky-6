@@ -37,6 +37,7 @@ from kandinsky.runtime.compile import AotiCompileConfig, CompileConfig
 from kandinsky.runtime.kernels import AttentionConfig
 from kandinsky.runtime.offload import OffloadConfig
 from kandinsky.runtime.profile import ProfileConfig, ProfileMode
+from kandinsky.runtime.quantize.config import DiTQuantizationConfig
 from kandinsky.runtime.sampler import PiFlowConfig
 from kandinsky.runtime.speed import SpeedConfig
 
@@ -50,6 +51,7 @@ __all__ = (
     "CacheModeName",
     "CompileConfig",
     "DiTConfig",
+    "DiTQuantizationConfig",
     "GenerationConfig",
     "MagCacheConfig",
     "NaviCacheConfig",
@@ -66,13 +68,14 @@ __all__ = (
 )
 
 
-BeautifierName = Literal["none", "qwen25", "qwen35_9b", "qwen38_27b", "gigachat"]
+BeautifierName = Literal["none", "qwen25", "qwen35", "qwen35_9b", "qwen38_27b", "gigachat"]
 
 
 class BeautifierConfig(_Cfg):
     """Prompt beautifier selected by name.
 
-    ``qwen25`` reuses the text encoder. ``qwen35_9b``, ``qwen38_27b``, and
+    ``qwen25`` reuses the text encoder. ``qwen35`` uses a separate Qwen3.5-9B
+    with plain v14 audio-video prompts and verification. ``qwen35_9b``, ``qwen38_27b``, and
     ``gigachat`` are registered by the internal package. ``model_path`` is a
     local snapshot for the Qwen variants.
     """
@@ -196,12 +199,21 @@ class PipelineConfig(_Cfg):
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
     compile: CompileConfig = Field(default_factory=CompileConfig)
     attention: AttentionConfig = Field(default_factory=AttentionConfig)
+    quantization: DiTQuantizationConfig = Field(default_factory=DiTQuantizationConfig)
     sr: SRConfig = Field(default_factory=SRConfig)
 
     @model_validator(mode="after")
     def _audio_components_together(self) -> PipelineConfig:
         if (self.audio_vae is None) != (self.vocoder is None):
             raise ValueError("audio_vae and vocoder must be configured together")
+        return self
+
+    @model_validator(mode="after")
+    def _quantized_export(self) -> PipelineConfig:
+        if self.paths.dit_export is not None:
+            from kandinsky.runtime.aoti import reject_incompatible_aoti
+
+            reject_incompatible_aoti(self)
         return self
 
 

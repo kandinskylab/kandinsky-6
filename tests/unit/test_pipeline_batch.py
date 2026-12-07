@@ -5,12 +5,39 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from kandinsky.core.algo.denoise_loop import _build_video_input
+from kandinsky.core.algo.generation import ImageCondition
 from kandinsky.core.ports import restore_tail_references
 from kandinsky.pipeline import pipeline as pipeline_module
 from kandinsky.pipeline.pipeline import Kandinsky6Pipeline
 
 BATCH_SIZE = 2
+
+
+def test_independent_beautifier_precedes_reference_encoding_and_receives_compute_device(monkeypatch):
+    events = []
+    pipe = _pipeline(visual_cond=True, tail_condition=True, multimodal=True)
+    pipe.device = torch.device("cuda:4")
+
+    class Beauty:
+        name = "qwen35"
+        uses_text_embedder = False
+
+        def expand(self, prompt, **kwargs):
+            events.append(("beauty", kwargs.get("device")))
+            return prompt
+
+    class StopBeforeVAE(Exception):
+        pass
+
+    def encode(*args, **kwargs):
+        events.append(("vae", None))
+        raise StopBeforeVAE
+
+    pipe.beautifier = Beauty()
+    monkeypatch.setattr(pipeline_module, "encode_i2va_first_frame", encode)
+    with pytest.raises(StopBeforeVAE):
+        pipe(text="A woman", image="first", sample_audio=True)
+    assert events == [("beauty", torch.device("cuda:4")), ("vae", None)]
 
 
 class _TextEmbedder:
@@ -73,7 +100,7 @@ def _patch_batch_execution(monkeypatch, *, tail_condition: bool = False) -> dict
         bundle = kwargs["bundle"]
         seen["video_shape"] = tuple(bundle.video.shape)
         seen["text_shape"] = tuple(kwargs["text_embeds"]["text_embeds"].shape)
-        seen["first_frames"] = kwargs["first_frames"]
+        seen["first_frames"] = kwargs["image"].frames
         return bundle
 
     def postprocess(bundle, _vae, bs):
@@ -129,7 +156,7 @@ def test_native_pipeline_batches_two_references(monkeypatch):
     def denoise(**kwargs):
         seen['types'] = kwargs['visual_token_type_ids'].clone()
         seen['rope'] = kwargs['visual_rope'].clone()
-        seen['references'] = kwargs['first_frames'].clone()
+        seen['references'] = kwargs['image'].frames.clone()
         assert kwargs['bundle'].video.shape == (2, 5, 1, 1, 2)
         return kwargs['bundle']
 
@@ -155,7 +182,7 @@ def test_two_reference_channel_mask_and_restore(packed: bool) -> None:
     cu = torch.tensor([0, 5, 10], dtype=torch.int32)
     if packed:
         video = video.flatten(0, 1)
-    model_input = _build_video_input(video, True, references, cu, 'tail_cond_first_frame')
+    model_input = ImageCondition.parse('tail_cond_first_frame').with_frames(references).apply(video, has_visual_cond=True, cu_seqlens=cu)
     mask = model_input[..., -1].reshape(2, 5)
     assert mask.tolist() == [[0, 0, 0, 1, 1]] * 2
     noise_value = 10

@@ -20,7 +20,7 @@ from ..tensors import (
     apply_gate_sum,
     apply_rotary,
 )
-from .attention.dispatch import SelfAttentionEngine, _sdpa
+from .attention.dispatch import SelfAttentionEngine
 from .rope import RoPE1D, RoPE3D
 
 
@@ -179,7 +179,7 @@ class MultiheadSelfAttentionEnc(nn.Module):
         self.key_norm = nn.RMSNorm(head_dim)
         self.out_layer    = nn.Linear(dim, dim)
         self.force_sdpa = text_token_padding
-        self.attn   = SelfAttentionEngine("sdpa" if text_token_padding else engine)
+        self.attn   = SelfAttentionEngine("sdpa" if text_token_padding and engine != "kitchen_int8" else engine)
 
     def forward(self, x: Tensor, rope: Tensor, attn_mask=None) -> Tensor:
         shape = x.shape[:-1]
@@ -196,7 +196,7 @@ class MultiheadSelfAttentionEnc(nn.Module):
         args = {"q": q, "k": k, "v": v}
         if attn_mask is not None:
             args["attn_mask"] = attn_mask
-        out = (_sdpa if attn_mask is not None else self.attn.get_attention())(**args)
+        out = self.attn.get_attention(attn_mask)(**args)
         if not query_was_batched:
             out = out[0]
         out = out.flatten(-2, -1)
@@ -252,7 +252,7 @@ class MultiheadCrossAttention(nn.Module):
         self.key_norm = nn.RMSNorm(head_dim)
         self.out_layer    = nn.Linear(q_dim, q_dim)
         self.force_sdpa = text_token_padding
-        self.attn   = SelfAttentionEngine("sdpa" if text_token_padding else engine)
+        self.attn   = SelfAttentionEngine("sdpa" if text_token_padding and engine != "kitchen_int8" else engine)
 
     def forward(self, x: Tensor, cond: Tensor, attn_mask=None, rope_q: Tensor | None = None, rope_kv: Tensor | None = None) -> Tensor:
         sq, sk = x.shape[:-1], cond.shape[:-1]
@@ -270,7 +270,7 @@ class MultiheadCrossAttention(nn.Module):
             k, v = k.unsqueeze(0), v.unsqueeze(0)
         args = {"q": q, "k": k, "v": v}
         if attn_mask is not None: args["attn_mask"] = attn_mask
-        out = (_sdpa if attn_mask is not None else self.attn.get_attention())(**args)
+        out = self.attn.get_attention(attn_mask)(**args)
         if not query_was_batched:
             out = out[0]
         return self.out_layer(out.flatten(-2, -1))

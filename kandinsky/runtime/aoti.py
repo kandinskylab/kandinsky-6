@@ -35,6 +35,17 @@ from .compile import install_forward
 logger = logging.getLogger("kandinsky")
 
 
+def reject_incompatible_aoti(config: Any, attention_engine: str | None = None, *, exporting: bool = False) -> None:
+    """Floating-point AOTI artifacts capture both the weights layout and attention kernel."""
+    if not exporting and config.paths.dit_export is None:
+        return
+    if config.quantization.method != "none":
+        raise ValueError("INT8 ConvRot does not support AOTI; use eager or compile.strategy: torch")
+    engine = attention_engine if attention_engine is not None else config.attention.engine
+    if engine == "kitchen_int8":
+        raise ValueError("Kitchen INT8 attention does not support AOTI; use eager or compile.strategy: torch")
+
+
 def build_example_kwargs(  # noqa: PLR0913
     dit: DiffusionTransformer3D,
     *,

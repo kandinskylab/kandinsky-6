@@ -13,6 +13,7 @@ AttentionEngineName = Literal[
     "flash_attention_3",
     "flash_attention_2",
     "sage",
+    "kitchen_int8",
     "sdpa",
     "auto",
 ]
@@ -34,12 +35,13 @@ def bind_attention(requested: str) -> str:
 
 
 def rebind_attention(module: nn.Module, engine: str) -> None:
-    """Point every attention slot at ``engine``. Padding layers stay on SDPA."""
+    """Point every attention slot at ``engine``. Only Kitchen and SDPA support padding masks."""
     for child in module.modules():
         slot = getattr(child, "attn", None)
         if not isinstance(slot, SelfAttentionEngine):
             continue
-        child.attn = SelfAttentionEngine("sdpa" if getattr(child, "force_sdpa", False) else engine)
+        padded = getattr(child, "force_sdpa", False)
+        child.attn = SelfAttentionEngine("sdpa" if padded and engine != "kitchen_int8" else engine)
 
 
 __all__ = (
