@@ -341,16 +341,26 @@ class Kandinsky6Pipeline:
         beautifier = self.beautifier
         if beautifier.name == "none":
             return list(captions)
+        independent = not getattr(beautifier, "uses_text_embedder", True)
+        if independent and self.offload.releases("text_embedder"):
+            # NF4/drop-on-exit encoders can already be resident after factory
+            # construction. Release them even on the first expansion call.
+            self.offload.release("text_embedder")
         image_items = images if images is not None else [None] * len(captions)
+        compute = {"device": self.device} if independent else {}
         expanded = []
         for index, (caption, image_item) in enumerate(zip(captions, image_items, strict=True)):
+            item_seed = seed if index == 0 else None
+            if independent and seed is not None:
+                item_seed = (seed + index) % 2**32
             expanded.append(
                 beautifier.expand(
                     caption,
                     image=image_item,
                     audio=do_audio,
-                    seed=seed if index == 0 else None,
+                    seed=item_seed,
                     text_embedder=self.text_embedder,
+                    **compute,
                 )
             )
         return expanded
@@ -466,6 +476,12 @@ class Kandinsky6Pipeline:
         dit = raw
         height = request.height
         width = request.width
+        # Run the separate model before VAE staging can prefetch the text encoder.
+        expanded_captions = None
+        if not getattr(self.beautifier, "uses_text_embedder", True):
+            expanded_captions = self._expand_captions(
+                request.texts, images=request.images, do_audio=request.do_audio, seed=request.seed,
+            )
         first_frames = None
         last_frames = None
         if request.images is not None:
@@ -581,14 +597,12 @@ class Kandinsky6Pipeline:
                 )
 
         with self.offload.use("text_embedder", prefetch="dit"):
-            # Qwen stays on CPU until this stage. Expanding outside it runs the
-            # beautifier on the host.
-            captions = self._expand_captions(
-                request.texts,
-                images=request.images,
-                do_audio=request.do_audio,
-                seed=request.seed,
-            )
+            # Qwen2.5 shares the text encoder. Qwen3.5 has already left the GPU.
+            captions = expanded_captions
+            if captions is None:
+                captions = self._expand_captions(
+                    request.texts, images=request.images, do_audio=request.do_audio, seed=request.seed,
+                )
             self.profile.note_prompt(captions[0] if len(captions) == 1 else list(captions))
             text_embeds, text_cu_seqlens, attention_mask = self.text_embedder.encode(captions)
             # PiFlow uses implicit CFG, so the negative prompt is not encoded.

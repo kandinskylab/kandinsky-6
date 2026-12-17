@@ -14,6 +14,7 @@ from kandinsky.core.algo.conditioning import (
 )
 from kandinsky.core.algo.denoise_loop import denoise_loop
 from kandinsky.core.algo.flow_matching import flow_match_timesteps
+from kandinsky.core.algo.generation import ImageCondition
 from kandinsky.core.algo.guidance import apply_cfg
 from kandinsky.core.algo.postprocess_audio import postprocess_audio
 from kandinsky.core.algo.postprocess_video import postprocess_video
@@ -35,6 +36,7 @@ from kandinsky.core.types import LatentBundle, TextEmbeds
 
 def test_public_contract_exports_the_canonical_types_and_functions() -> None:
     expected = {
+        "ImageCondition": ImageCondition,
         "LatentBundle": LatentBundle,
         "TextEmbeds": TextEmbeds,
         "prepare_video_latents": prepare_video_latents,

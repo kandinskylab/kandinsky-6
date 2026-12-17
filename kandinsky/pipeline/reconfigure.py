@@ -18,7 +18,7 @@ from kandinsky.core.components.beautifier import build_beautifier
 from kandinsky.core.components.text_embedder import Kandinsky6TextEmbedder
 from kandinsky.core.components.vae_audio import build_audio_vae, build_vocoder
 from kandinsky.core.components.vae_video import build_vae
-from kandinsky.runtime.aoti import bind_aoti_to_visual_blocks
+from kandinsky.runtime.aoti import bind_aoti_to_visual_blocks, reject_incompatible_aoti
 from kandinsky.runtime.cache import CacheDiT
 from kandinsky.runtime.compile import DiTCompiler, restore_execution
 from kandinsky.runtime.kernels import bind_attention, rebind_attention
@@ -33,12 +33,6 @@ logger = logging.getLogger("kandinsky")
 _MODULE_NAMES = ("text_embedder", "dit", "vae", "audio_vae", "vocoder")
 
 
-def _load_bound(spec: str | Path | Sequence[str]) -> PipelineConfig:
-    from .factory import bind_checkpoint_paths  # noqa: PLC0415  # factory imports this module
-
-    return bind_checkpoint_paths(load_config(spec))
-
-
 def reconfigure(
     pipe,
     cfg: PipelineConfig | str | Path | Sequence[str],
@@ -48,10 +42,20 @@ def reconfigure(
     offload_strategy: OffloadStrategy | None = None,
 ):
     """Apply ``cfg`` to ``pipe`` and return the same object."""
+    from .factory import bind_checkpoint_paths  # noqa: PLC0415  # factory imports this module
+
     config_path = getattr(pipe, "config_path", None)
-    if not isinstance(cfg, PipelineConfig):
+    from_spec = not isinstance(cfg, PipelineConfig)
+    if from_spec:
         config_path = cfg if isinstance(cfg, (str, Path)) else tuple(cfg)
-        cfg = _load_bound(cfg)
+        cfg = load_config(cfg)
+    reject_incompatible_aoti(cfg, attention_engine)
+    if cfg.quantization.method == "int8_convrot":
+        from kandinsky.runtime.quantize.int8_convrot import require_int8_runtime
+
+        require_int8_runtime(pipe.device)
+    if from_spec or cfg.quantization.method == "int8_convrot":
+        cfg = bind_checkpoint_paths(cfg)
     launch_overrides = diff_launch_overrides(
         cfg,
         attention_engine=attention_engine,
@@ -169,6 +173,7 @@ def _dit_needs_reload(prev: PipelineConfig | None, cfg: PipelineConfig) -> bool:
         or prev.paths.dit != cfg.paths.dit
         or prev.piflow.enabled != cfg.piflow.enabled
         or prev.piflow.dx_num_grid_points != cfg.piflow.dx_num_grid_points
+        or prev.quantization != cfg.quantization
     )
 
 

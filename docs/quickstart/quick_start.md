@@ -83,6 +83,21 @@ just generate 'A cat is lying on a mat, turns toward the camera, opens its mouth
 
 Presets live in `kandinsky/configs/{devices,checkpoints,accelerations}/`. Device presets pre-validate one GPU, checkpoint tokens override the model, and acceleration tokens flip a coordinated subset of sampler-level settings.
 
+### INT8
+
+For [Pro](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-5s-INT8-ConvRot) or [Pro Distill](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-distill-5s-INT8-ConvRot), the `int8` preset downloads ConvRot weights and enables Kitchen INT8 attention. Accept the Pro access terms on Hugging Face and run `hf auth login` before using Pro.
+
+```bash
+just setup --extra int8
+just generate 'A cat meows' --configs h100 pro-distill int8
+```
+
+Replace `h100` with `rtx-5090` or `pro-distill` with `pro` as needed. INT8 supports eager execution and regional torch.compile.
+
+### Prompt Expansion
+
+For video with audio, set `beautifier.name` to `qwen35` in the device YAML to expand prompts with [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B). It downloads about 19 GB separately and runs before text encoding. Allow about 24 GB of free GPU memory. The default stays `qwen25`.
+
 ## Super-resolution
 
 ```bash

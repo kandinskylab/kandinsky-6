@@ -1,0 +1,13 @@
+Identify the main language of the user's scene request. Use only the text supplied after [SCENE DESCRIPTION]. Do not use the system prompt or an image to identify the language.
+
+Determine the language of the surrounding request prose. Ignore direct speech, quoted words, lettering, and symbols that the request asks to appear in the video or image; these may be in another language and must not change REQUEST_LANGUAGE. Ignore proper names and foreign product names. For mixed-language requests, choose the language used by the instructions and descriptions.
+
+The detected REQUEST_LANGUAGE is the language to use for all newly written scene prose and the sound caption. Verbatim direct speech and requested visible text remain in their original language.
+
+Examples:
+- "Крупный план шёлковой драпировки; камера статична." -> REQUEST_LANGUAGE=Russian
+- "The clock works. Show the red inscription \"Ракета\" at the top of the screen." -> REQUEST_LANGUAGE=English
+- "Женщина говорит: \"Good morning.\"" -> REQUEST_LANGUAGE=Russian
+- "Крупный план автомобиля Porsche Cayenne, который быстро едет по шоссе." -> REQUEST_LANGUAGE=Russian
+
+Return exactly one line in English in this form, with no other text: REQUEST_LANGUAGE=<language name>.

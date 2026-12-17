@@ -1,0 +1,5 @@
+quantization:
+  method: int8_convrot
+
+attention:
+  engine: kitchen_int8

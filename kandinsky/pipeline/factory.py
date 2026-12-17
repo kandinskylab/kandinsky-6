@@ -10,6 +10,7 @@ from ..core.components.dit import DiffusionTransformer3D
 from ..core.components.text_embedder import Kandinsky6TextEmbedder
 from ..core.components.vae_audio import build_audio_vae, build_vocoder
 from ..core.components.vae_video import build_vae
+from ..runtime.aoti import reject_incompatible_aoti
 from ..runtime.cache import CacheDiT
 from ..runtime.kernels import bind_attention
 from ..runtime.offload import OffloadHandle, OffloadStrategy, build_offload, reject_release_without_offload
@@ -49,7 +50,16 @@ def bind_checkpoint_paths(cfg: PipelineConfig) -> PipelineConfig:
         relatives.append(cfg.vocoder.ckpt)
     if all(Path(item).is_absolute() for item in relatives):
         return cfg
-    root = ensure_checkpoint(cfg.checkpoint)
+    dit = Path(paths.dit)
+    if cfg.quantization.method == "int8_convrot" and not dit.is_absolute():
+        from ..runtime.weights import ensure_int8_checkpoint
+
+        root = ensure_int8_checkpoint(cfg.checkpoint).absolute()
+    elif (cfg.quantization.method == "int8_convrot" and dit.parent.name == "transformer"
+          and (dit.parent.parent / "model_index.json").is_file()):
+        root = dit.parent.parent
+    else:
+        root = ensure_checkpoint(cfg.checkpoint)
     update: dict = {
         "paths": paths.model_copy(
             update={
@@ -150,7 +160,12 @@ def create_bare_dit(
             )
         dit = dit_type(**dit_kwargs)
 
-    load_bf16_checkpoint(dit, cfg.paths.dit)
+    if cfg.quantization.method == "int8_convrot":
+        from ..runtime.quantize.checkpoint import load_int8_checkpoint
+
+        load_int8_checkpoint(dit, cfg.paths.dit)
+    else:
+        load_bf16_checkpoint(dit, cfg.paths.dit)
 
     materialize_meta_buffers(dit, torch.device("cpu"))
     dit = dit.to(device).eval()
@@ -164,8 +179,13 @@ def _build_pipeline(
     cache_mode: str | None = None,
     offload_strategy: OffloadStrategy | None = None,
 ) -> Kandinsky6Pipeline:
-    cfg = bind_checkpoint_paths(cfg)
     device = torch.device(device)
+    reject_incompatible_aoti(cfg, attention_engine)
+    if cfg.quantization.method == "int8_convrot":
+        from ..runtime.quantize.int8_convrot import require_int8_runtime
+
+        require_int8_runtime(device)
+    cfg = bind_checkpoint_paths(cfg)
     # TF32 for any residual float32 matmuls (bf16 hot path unchanged).
     torch.set_float32_matmul_precision("high")
     gen = cfg.generation

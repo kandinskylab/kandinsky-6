@@ -6,6 +6,7 @@ import logging
 
 from .flash_attention_2 import flash_attention_2
 from .flash_attention_3 import flash_attention_3
+from .kitchen_int8 import kitchen_int8
 from .sage import sage
 from .sdpa import sdpa
 
@@ -30,7 +31,7 @@ def resolve_attention_engine(requested: str) -> str:
 class SelfAttentionEngine:
     """Selects one attention kernel at construction time."""
 
-    _ENGINES = ("flash_attention_3", "flash_attention_2", "sage", "sdpa", "auto")
+    _ENGINES = ("flash_attention_3", "flash_attention_2", "sage", "kitchen_int8", "sdpa", "auto")
 
     def __init__(self, engine: str = "auto"):
         assert engine in self._ENGINES, f"Unknown attention engine: {engine!r}"
@@ -47,6 +48,8 @@ class SelfAttentionEngine:
             if sage is None:
                 raise RuntimeError("sageattention requested but not installed.")
             self._fn = sage
+        elif engine == "kitchen_int8":
+            self._fn = kitchen_int8
         elif engine == "sdpa":
             self._fn = sdpa
         else:
@@ -58,5 +61,7 @@ class SelfAttentionEngine:
             if flash_attention_3 is not None:
                 self._fn = flash_attention_3
 
-    def get_attention(self):
+    def get_attention(self, attn_mask=None):
+        if attn_mask is not None and self._fn is not kitchen_int8:
+            return sdpa
         return self._fn
