@@ -149,11 +149,24 @@ Inference stays on GPU. For another ComfyUI version, match its own
 `comfy-kitchen` requirement rather than forcing this pin.
 
 
-## Community INT8 ConvRot
-[Kandinsky T8](https://registry.comfy.org/nodes/kandinsky-t8) by **T8mars / t8star**
-is a community adaptation with its own [INT8 ConvRot weights](https://huggingface.co/t8star/Kandinsky-Comfy)
-for Lite, Lite Distill and Pro Distill. Install `kandinsky-t8` through ComfyUI Manager
-and follow its [installation guide and bundled workflows](https://github.com/T8mars/Comfyui-Kandinsky-T8).
+## INT8 ConvRot
 
-There is also [kabachuha's native ComfyUI implementation](https://github.com/Comfy-Org/ComfyUI/pull/16825)
-with [INT8 ConvRot Pro/Lite models, including distilled variants](https://huggingface.co/collections/kabachuha/kandinsky-60-quantized-int8-convrot).
+Use the official KandinskyLab ConvRot transformer for **Pro** or **Pro Distill**.
+Download the matching file and save it at the path shown below.
+
+| Download | Destination |
+| --- | --- |
+| [Pro INT8 ConvRot](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-5s-INT8-ConvRot/resolve/main/transformer/diffusion_pytorch_model.safetensors) | `models/diffusion_models/Kandinsky-6.0-Pro-5s-INT8-ConvRot/transformer/diffusion_pytorch_model.safetensors` |
+| [Pro Distill INT8 ConvRot](https://huggingface.co/kandinskylab/Kandinsky-6.0-Pro-distill-5s-INT8-ConvRot/resolve/main/transformer/diffusion_pytorch_model.safetensors) | `models/diffusion_models/Kandinsky-6.0-Pro-distill-5s-INT8-ConvRot/transformer/diffusion_pytorch_model.safetensors` |
+
+Select the file in **Load Diffusion Model** and leave `weight_dtype` set to
+`default`. Use the matching Pro or Pro Distill settings from **Run** above.
+Pro may require Hugging Face access. To enable Kitchen INT8 attention on a
+supported GPU, start ComfyUI with `--use-ck-attention`.
+
+### Community packs
+
+- **T8mars / t8star** offers [Kandinsky T8](https://registry.comfy.org/nodes/kandinsky-t8)
+  with [ConvRot weights for Lite, Lite Distill and Pro Distill](https://huggingface.co/t8star/Kandinsky-Comfy).
+- **kabachuha** offers [ConvRot weights for Pro and Lite, including distilled variants](https://huggingface.co/collections/kabachuha/kandinsky-60-quantized-int8-convrot)
+  and an [open PR to integrate Kandinsky 6 into ComfyUI core](https://github.com/Comfy-Org/ComfyUI/pull/16825).
