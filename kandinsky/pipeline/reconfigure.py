@@ -111,10 +111,6 @@ def reconfigure(
         _replace_vocoder(pipe, cfg, load_device)
 
     _apply_generation(pipe, cfg, prev)
-    if pipe.temporal_conf.mode != "off" or mode == "adaptive_block" or (
-        prev is not None and (prev.temporal.mode != "off" or getattr(pipe, "cache_mode", None) == "adaptive_block")
-    ):
-        pipe.speed_conf = cfg.speed
     _apply_cache(pipe, cfg.cache, mode, force=dit_replaced or prev is None)
     _reject_block_export(strategy, cfg)
     # Block offload wraps each block forward. Recompile replaces those wrappers.
@@ -226,6 +222,7 @@ def _apply_execution(dit, cfg: PipelineConfig, device: torch.device) -> None:
 def _apply_generation(pipe, cfg: PipelineConfig, prev: PipelineConfig | None) -> None:
     pipe.piflow_conf = cfg.piflow
     pipe.temporal_conf = cfg.temporal
+    pipe.speed_conf = cfg.speed
     if prev is not None and prev.generation.model_dump() == cfg.generation.model_dump():
         return
     gen = cfg.generation

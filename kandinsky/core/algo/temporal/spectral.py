@@ -3,24 +3,19 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import torch
 
 from ..dct import align_timestep, kappa
 
-_DCT_MATRIX_CACHE: dict[tuple[int, str, int | None], torch.Tensor] = {}
-
-
+@lru_cache(maxsize=32)
 def _dct_matrix(length: int, device: torch.device) -> torch.Tensor:
-    key = (length, device.type, device.index)
-    matrix = _DCT_MATRIX_CACHE.get(key)
-    if matrix is None:
-        frequency = torch.arange(length, device=device, dtype=torch.float32)[:, None]
-        position = torch.arange(length, device=device, dtype=torch.float32)[None, :]
-        matrix = torch.cos(math.pi / length * (position + 0.5) * frequency)
-        matrix *= math.sqrt(2.0 / length)
-        matrix[0] /= math.sqrt(2.0)
-        _DCT_MATRIX_CACHE[key] = matrix
+    frequency = torch.arange(length, device=device, dtype=torch.float32)[:, None]
+    position = torch.arange(length, device=device, dtype=torch.float32)[None, :]
+    matrix = torch.cos(math.pi / length * (position + 0.5) * frequency)
+    matrix *= math.sqrt(2.0 / length)
+    matrix[0] /= math.sqrt(2.0)
     return matrix
 
 

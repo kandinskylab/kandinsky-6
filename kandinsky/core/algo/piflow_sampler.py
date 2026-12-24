@@ -181,10 +181,11 @@ def piflow_denoise_loop(  # noqa: PLR0913, PLR0915
             mode="grid",
             eps=eps,
         ).detach()
+        initial_velocity = None
         if temporal is not None and temporal.chosen is None:
             video_state = video[..., :video_dim]
-            velocity = policy.policy_V.pi(video_state, video_sigma)
-            temporal.observe(step_id, video_state, velocity, video_sigma, sigma_t_src - q_dst)
+            initial_velocity = policy.policy_V.pi(video_state, video_sigma)
+            temporal.observe(step_id, video_state, initial_velocity, video_sigma, sigma_t_src - q_dst)
         if sample_video:
             video, _, _ = policy_rollout_fm(
                 video[..., :video_dim],
@@ -193,7 +194,9 @@ def piflow_denoise_loop(  # noqa: PLR0913, PLR0915
                 video_tau_dst,
                 num_policy_substeps,
                 policy.policy_V,
+                initial_velocity=initial_velocity,
             )
+        del initial_velocity
         if sample_audio:
             audio, _, _ = policy_rollout_fm(
                 audio[..., :audio_dim],

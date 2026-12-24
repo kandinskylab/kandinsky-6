@@ -159,6 +159,8 @@ def policy_rollout_fm(  # noqa: PLR0913
     raw_t_end: torch.Tensor,
     total_substeps: int,
     policy: DXPolicy,
+    *,
+    initial_velocity: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Integrate ``policy.pi`` from ``raw_t_start`` to ``raw_t_end``."""
     num_batches = x_t_start.size(0)
@@ -176,7 +178,7 @@ def policy_rollout_fm(  # noqa: PLR0913
     raw_t = raw_t_start
     x_t = x_t_start
     for substep_id in range(max_num_substeps.item()):
-        velocity = policy.pi(x_t, sigma_t)
+        velocity = initial_velocity if substep_id == 0 and initial_velocity is not None else policy.pi(x_t, sigma_t)
         raw_t_minus = (raw_t - substep_size).clamp(min=0)
         sigma_t_minus = shift_timesteps(raw_t_minus, policy.shift)
         x_t_minus = x_t + velocity * (sigma_t_minus - sigma_t)
